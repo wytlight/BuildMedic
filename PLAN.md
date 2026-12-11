@@ -1,0 +1,80 @@
+# BuildMedic — build plan
+
+Android Studio plugin that explains failed builds (out of memory, full disk, stuck locks) in plain words and offers a one-click fix. Also: memory config advice and safe disk cleanup.
+
+## Decisions so far (2026-12-11)
+
+| Topic | Decision |
+|---|---|
+| UI | Android Studio plugin first. Tray app / CLI maybe later, reusing the core. |
+| Oldest Studio | 2026.1 (IntelliJ platform 261). User runs 2026.1.4. |
+| License | Apache 2.0 |
+| Name | BuildMedic (free on JetBrains Marketplace and as wytlight/BuildMedic) |
+| Gradle Doctor | Don't rebuild its in-build checks (multiple daemons, JAVA_HOME, GC time, Kotlin daemon fallback). Suggest it when relevant. |
+
+## Shape of the code
+
+One Gradle repo, two modules:
+
+- `core/` — plain Kotlin/JVM, **no IntelliJ dependencies** (so a tray app or CLI can reuse it later). Unit-tested.
+  - `failure/` — rules: build output text → `Diagnosis(cause, explanation, fix)`.
+  - `daemons/` — find Gradle and Kotlin daemons (`ps`/`jps`), read their JDK and heap flags, stop them.
+  - `config/` — effective gradle.properties + memory budget check.
+  - `disk/` — cleanup categories: scan → items with size, last used, why it's safe; delete only on confirm.
+  - `system/` — RAM, swap, free disk (`sysctl`, `vm_stat`, `df`).
+- `plugin/` — IntelliJ Platform Gradle Plugin 2.x, depends on the bundled Gradle and Android plugins. Only UI and wiring.
+  - Hooks build failures, shows the diagnosis in the Build window with fix links.
+  - "BuildMedic" tool window: Config tab, Disk tab.
+  - Notifications: branch switch, cleanup reminder.
+
+Later features slot in without restructuring: Xcode cleanup = more categories in `disk/`; live memory view = polling `daemons/` + `system/`.
+
+## Technical notes that drive the design
+
+- **Hooking failures (biggest unknown).** Candidates: the Gradle `issueChecker` extension point (`GradleIssueChecker`, gives a `BuildIssue` with quick-fix links right in the Build window) and `ExternalSystemTaskNotificationListener` (sees raw output + failure for every Gradle task run). Must confirm which of them fire for Android Studio's own builds (Run / Make / assembleDebug), not only Gradle sync. Step 1 proves this before anything else.
+- **Failure rules (first set).** Matched on build output, daemon logs (`~/.gradle/daemon/<ver>/daemon-<pid>.out.log`), Kotlin daemon logs (`$TMPDIR/kotlin-daemon.*.log`), and `hs_err_pid*.log` crash files:
+  - `OutOfMemoryError: Java heap space` / `GC overhead limit exceeded` → Gradle heap (or Kotlin daemon / worker, by where it appears)
+  - `OutOfMemoryError: Metaspace` → metaspace limit
+  - `Gradle build daemon disappeared unexpectedly` + no `hs_err` file + high swap → macOS likely killed it for lack of RAM
+  - `Could not connect to Kotlin compile daemon` / `Daemon compilation failed` → Kotlin daemon crash
+  - `No space left on device` → disk full (link to Disk tab)
+  - `Timeout waiting to lock` / `currently in use by another Gradle instance` → stale lock held by another daemon
+  - `N busy and M incompatible Daemons could not be reused` → second daemon started (Studio and terminal disagree on JDK or jvmargs)
+- **Stopping daemons.** `./gradlew --stop` only stops daemons of that Gradle version; others get SIGTERM. Kotlin daemon: SIGTERM. UI must say: a running daemon's heap can't be shrunk, only stopped, and the next build will be slower (cold JIT).
+- **JDK match.** Run `jcmd`/`jstat` from the daemon's own JDK: take the java binary path from the process command line, use the sibling tool.
+- **Effective config.** Precedence: command line → `~/.gradle/gradle.properties` → project `gradle.properties` → Gradle install. Show the winner per key. `org.gradle.jvmargs` is one string, so the user-level value replaces the project's entirely. If `kotlin.daemon.jvmargs` is unset, the Kotlin daemon inherits Gradle's jvmargs: a common hidden doubling.
+- **Memory budget.** Gradle -Xmx + metaspace + Kotlin -Xmx + Studio -Xmx (`studio.vmoptions`) + running emulators (AVD `hw.ramSize`) + ~4 GB for macOS, vs total RAM. Suggest heaps scaled to RAM.
+- **Disk categories.** `~/.gradle/caches` (per Gradle version; note Gradle auto-cleans unused entries after 30 days), `~/.gradle/wrapper/dists`, old daemon logs, module `build/` folders (flag dirs holding only `build/`: leftover from a branch where the module existed), AVDs (size, last used; wipe or delete), old Studio folders in `~/Library/{Application Support,Caches,Logs}/Google/AndroidStudio*`, old Studio apps in `/Applications` and `~/Applications`. Always show size and "what this costs you" (e.g. next build re-downloads) before confirming.
+- **Branch switch.** Listen to Git branch changes. Default: a notification offering to stop daemons; auto-stop is an opt-in setting.
+- **Reminders.** Store last-cleanup date and last-seen Studio build; nudge after N weeks or a Studio update.
+
+## Steps
+
+Each step ends with something you can try in Studio. Nothing is committed without your review.
+
+0. **Set up.** Repo skeleton (core + plugin), Apache license, README. Plugin runs in a sandbox copy of your installed Studio.
+1. **Prove the hook.** Plugin notices a failed build and shows "BuildMedic saw this failure". Test by forcing an out-of-memory build. If neither hook sees Studio's builds, we stop and rethink here.
+2. **Failure explainer.** Rules in core, tested against real output captured from forced failures. Diagnosis shown in the Build window.
+3. **One-click fixes.** Stop daemons (+ retry the build). Branch-switch notification.
+4. **Config advisor.** Config tab: effective values, which file won, risky combos, suggested heaps.
+5. **Disk cleanup.** Disk tab, one category at a time, biggest wins first (old Studio folders and apps, then Gradle caches, build folders, emulators, logs).
+6. **Cleanup reminder.**
+7. **Big-project test.** Android Studio Poet project with hundreds of modules, then teammates on the real project.
+8. **Publish** to the JetBrains Marketplace (changelog and your go-ahead first).
+
+## How we force failures for testing
+
+| Failure | How |
+|---|---|
+| Gradle heap | `org.gradle.jvmargs=-Xmx512m` (lower if needed) |
+| Metaspace | `-XX:MaxMetaspaceSize=96m` |
+| Kotlin daemon | `kotlin.daemon.jvmargs=-Xmx64m` |
+| Disk full | Small disk image (`hdiutil create -size 300m`), build into it: safe, no real disk filled |
+| Lock | Two builds at once from Studio and terminal with different JDKs |
+| Second daemon | Terminal build with a different `JAVA_HOME` from Studio's |
+| System out of RAM | Hard to force safely; rely on captured logs + teammates |
+
+## Decisions still to come (asked when we reach them)
+
+- Step 3: retry the build automatically after the fix, or only offer a button?
+- Step 5: delete for good, or move to Trash (Trash doesn't free space until emptied)?

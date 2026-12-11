@@ -1,0 +1,20 @@
+# BuildMedic
+
+An Android Studio plugin for big Android projects. When a build fails because of memory, a full disk or a stuck lock, BuildMedic explains why in plain words and offers a one-click fix. It also shows your effective Gradle memory settings and helps you safely free disk space.
+
+Status: early development. See [PLAN.md](PLAN.md).
+
+## Develop
+
+Needs JDK 21 and a local Android Studio 2026.1 or newer.
+
+1. Create `local.properties` in the repo root:
+   ```
+   studioPath=/Applications/Android Studio.app
+   ```
+2. Run `./gradlew :plugin:runIde` to start a sandbox copy of Android Studio with the plugin installed.
+3. Run `./gradlew test` to run the core tests.
+
+## License
+
+Apache 2.0, see [LICENSE](LICENSE).

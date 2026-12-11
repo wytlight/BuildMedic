@@ -1,0 +1,14 @@
+<idea-plugin>
+    <id>io.github.wytlight.buildmedic</id>
+    <name>BuildMedic</name>
+    <vendor url="https://github.com/wytlight/BuildMedic">wytlight</vendor>
+    <description><![CDATA[
+        Explains failed Android builds (out of memory, full disk, stuck locks) in plain words
+        and offers a one-click fix. Also gives memory config advice and safe disk cleanup.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>org.jetbrains.android</depends>
+    <depends>com.intellij.gradle</depends>
+    <depends>Git4Idea</depends>
+</idea-plugin>
