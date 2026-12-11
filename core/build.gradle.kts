@@ -16,6 +16,7 @@ kotlin {
 dependencies {
     compileOnly(kotlin("stdlib"))
     testImplementation(kotlin("test"))
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 tasks.test { useJUnitPlatform() }

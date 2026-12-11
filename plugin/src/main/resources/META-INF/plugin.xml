@@ -13,14 +13,10 @@
     <depends>Git4Idea</depends>
 
     <extensions defaultExtensionNs="com.intellij">
-        <notificationGroup id="BuildMedic" displayType="BALLOON"/>
-        <externalSystemTaskNotificationListener implementation="io.github.wytlight.buildmedic.TaskListenerProbe"/>
+        <notificationGroup id="BuildMedic" displayType="STICKY_BALLOON"/>
     </extensions>
     <extensions defaultExtensionNs="org.jetbrains.plugins.gradle">
-        <issueChecker implementation="io.github.wytlight.buildmedic.IssueCheckerProbe" order="first"/>
+        <!-- order="first": JetBrains' own out-of-memory checker would otherwise answer before us. -->
+        <issueChecker implementation="io.github.wytlight.buildmedic.MedicIssueChecker" order="first"/>
     </extensions>
-    <projectListeners>
-        <listener class="io.github.wytlight.buildmedic.StudioBuildProbe"
-                  topic="com.android.tools.idea.gradle.project.build.GradleBuildListener"/>
-    </projectListeners>
 </idea-plugin>

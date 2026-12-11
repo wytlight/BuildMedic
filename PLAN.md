@@ -82,6 +82,9 @@ Note: when sync fails, Studio can't run a build at all ("Unable to find Gradle t
 - Kotlin daemon inherits Gradle's `-Xmx` when `kotlin.daemon.jvmargs` is unset (seen in `ps`).
 - `2 incompatible Daemons could not be reused` printed when jvmargs differed.
 - Every out-of-memory failure left a 650–750 MB `java_pid*.hprof` heap dump in the project folder. The explainer should mention it and offer to delete it.
+- A daemon that ran out of memory during sync didn't exit: it kept the shared `~/.gradle/caches/journal-1` lock, so an unrelated build (other Gradle version) failed with `Timeout waiting to lock journal cache ... Owner PID: N`. The error names the owner PID, so the explainer can say which process to stop.
+- That wedged daemon ignored SIGTERM. Step 3's stop button must fall back to a forced stop (SIGKILL) after a short wait, and say so.
+- Step 2 UX: our Build window entry is listed last and Studio selects its raw error first, so we also show a sticky pop-up. Buttons must not close the pop-up.
 - A Gradle client freezes if its stdout pipe closes early: our own scripts must never truncate Gradle output with `head`.
 
 ## How we force failures for testing
