@@ -132,6 +132,21 @@ Kotlin daemon copies Gradle's jvmargs when `kotlin.daemon.jvmargs` is unset. Adv
 - Silent on the very first run. One check per period across all open projects. Off switch: "Don't Remind Me" or the tick box in the Disk tab.
 - Tested by faking an older Studio build in the sandbox settings plus a 1.1 GB dummy old-Studio folder, then removing it through the Disk tab.
 
+## Step 7: big-project test
+
+Generated with `tools/bigproject.py` (our own stand-in for the archived Android Studio Poet): 300 Android library modules, 6,000 Kotlin files, memory settings left at Gradle's defaults.
+
+| | Result |
+|---|---|
+| Sync at Gradle's default 512 MB | Failed in 20 s: "Gradle build daemon has been stopped: since the JVM garbage collector is thrashing" |
+| Sync at 2 GB (BuildMedic's suggestion) | Worked, 35 s |
+| Full build, 8,733 tasks | Worked, 2 min 26 s |
+| Disk scan with 301 build folders | About 3 s |
+
+- New failure seen for real: on big projects Gradle stops its own daemon for GC thrashing before any `OutOfMemoryError`. In Studio only that line reaches the issue checker (the console warning above it doesn't), so the explainer now treats "garbage collector is thrashing" as Gradle out of memory. Kept as a fixture.
+- UI fixes from the test: the failure pop-up closes once "Stop daemons" is pressed (the result pop-up takes over); the Disk tab wraps all its text at any panel width (a form layout and a plain label both stopped the tab from narrowing).
+- Still to do: teammates on the real project.
+
 ## Seen for real (step 5a)
 
 - A binary `Info.plist` in /Applications broke a strict UTF-8 read and the scan hung silently. Metadata files are now read as raw bytes, and scan errors show in the Disk tab.

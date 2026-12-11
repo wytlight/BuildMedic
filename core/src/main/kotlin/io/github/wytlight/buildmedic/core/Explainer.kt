@@ -25,7 +25,8 @@ object Explainer {
         if (kotlinMemory) out += kotlinDaemonMemory()
 
         val heapSpace = has("OutOfMemoryError: Java heap space", "What went wrong:\nJava heap space",
-            "Out of memory. Java heap space", "GC overhead limit exceeded")
+            "Out of memory. Java heap space", "GC overhead limit exceeded",
+            "garbage collector is thrashing") // Gradle stops its own daemon before the real out-of-memory error
         // Gradle's own heap: it says so, or nothing points at the Kotlin daemon instead.
         val gradleHeap = has("org.gradle.jvmargs=-Xmx", "running out of JVM heap space") || (heapSpace && !kotlinMemory)
         if (gradleHeap) out += gradleHeap(xmx(gradleJvmArgs))

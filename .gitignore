@@ -8,3 +8,4 @@ local.properties
 .intellijPlatform/
 *.hprof
 hs_err_pid*.log
+bigproject/

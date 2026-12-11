@@ -20,6 +20,12 @@ class ExplainerTest {
     @Test fun `kotlin daemon fails first, then gradle runs out too`() =
         assertEquals(listOf(KOTLIN_DAEMON_MEMORY, GRADLE_HEAP), causes(fixture("kotlin-daemon-then-gradle-oom")))
 
+    @Test fun `300-module project at the default heap, Gradle stops its thrashing daemon`() {
+        assertEquals(listOf(GRADLE_HEAP), causes(fixture("gradle-gc-thrashing-300-modules")))
+        // In Studio only the exception reaches us, without the console warning above it.
+        assertEquals(listOf(GRADLE_HEAP), causes("Gradle build daemon has been stopped: since the JVM garbage collector is thrashing"))
+    }
+
     @Test fun `lock held by a daemon left over from an out-of-memory sync`() =
         assertEquals(listOf(LOCK), causes(fixture("lock-timeout-journal")))
 

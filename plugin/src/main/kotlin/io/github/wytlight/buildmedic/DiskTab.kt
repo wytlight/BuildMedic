@@ -10,8 +10,12 @@ import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.ui.components.JBCheckBox
+import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.JBScrollPane
-import com.intellij.ui.dsl.builder.panel
+import com.intellij.ui.components.JBTextArea
+import com.intellij.ui.components.panels.VerticalLayout
+import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
 import io.github.wytlight.buildmedic.core.CleanupItem
 import io.github.wytlight.buildmedic.core.ConfigAdvisor.gb
 import io.github.wytlight.buildmedic.core.Daemons
@@ -20,12 +24,13 @@ import io.github.wytlight.buildmedic.core.Disposal
 import io.github.wytlight.buildmedic.core.ScanEnv
 import java.awt.BorderLayout
 import java.awt.Desktop
+import java.awt.Dimension
 import java.nio.file.Path
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import javax.swing.JButton
-import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.Scrollable
 
 private val LOG = com.intellij.openapi.diagnostic.Logger.getInstance("BuildMedic")
 
@@ -40,8 +45,17 @@ fun scanEnv(project: Project) = ScanEnv(
 /** The "Disk" tab: what can be removed, its size and cost, and nothing goes without confirmation. */
 class DiskTab(private val project: Project) {
     val component = JPanel(BorderLayout())
-    private val status = JLabel("Click Scan to measure what can be cleaned up. Nothing is removed without asking.")
-    private val list = JPanel(BorderLayout())
+    // A wrapping text area, not a label: a label can't wrap and would stop the whole tab from getting narrower.
+    private val status = wrapping("Click Scan to measure what can be cleaned up. Nothing is removed without asking.")
+        .apply { border = JBUI.Borders.empty(4, 6) }
+    // Follows the panel's width, so explanations wrap instead of needing a sideways scroll.
+    private val list = object : JPanel(BorderLayout()), Scrollable {
+        override fun getPreferredScrollableViewportSize() = preferredSize
+        override fun getScrollableUnitIncrement(r: java.awt.Rectangle, o: Int, d: Int) = 16
+        override fun getScrollableBlockIncrement(r: java.awt.Rectangle, o: Int, d: Int) = r.height
+        override fun getScrollableTracksViewportWidth() = true
+        override fun getScrollableTracksViewportHeight() = false
+    }
     private val cleanButton = JButton("Clean Up Selected…").apply { isEnabled = false }
     private var boxes: List<Pair<CleanupItem, JBCheckBox>> = emptyList()
 
@@ -53,6 +67,8 @@ class DiskTab(private val project: Project) {
         cleanButton.addActionListener { confirmAndClean() }
         val props = PropertiesComponent.getInstance()
         val remind = JBCheckBox("Remind me every 4 weeks and after Android Studio updates", props.getBoolean(REMINDER_ON_KEY, true))
+        remind.minimumSize = Dimension(0, remind.preferredSize.height) // shortens with "…" rather than holding the tab wide
+        remind.toolTipText = remind.text
         remind.addActionListener { props.setValue(REMINDER_ON_KEY, remind.isSelected, true) }
         val bottom = JPanel(BorderLayout()).apply {
             add(remind, BorderLayout.NORTH)
@@ -96,21 +112,20 @@ class DiskTab(private val project: Project) {
         val items = found.filter { it.sizeKb >= 1024 } // under 1 MB isn't worth a line, and would read "0 MB"
         val date = DateTimeFormatter.ofPattern("d MMM yyyy").withZone(ZoneId.systemDefault())
         val made = mutableListOf<Pair<CleanupItem, JBCheckBox>>()
-        val content = panel {
-            if (items.isEmpty()) row { label("Nothing to clean up in the places BuildMedic checks.") }
-            items.groupBy { it.category }.forEach { (category, group) ->
-                group("$category  (${gb(group.sumOf { it.sizeKb } / 1024)})") {
-                    group.forEach { item ->
-                        val box = JBCheckBox("${item.title}  —  ${gb(item.sizeKb / 1024)}, ${verb(item.disposal)}", item.recommended)
-                        box.addActionListener { updateTotal() }
-                        made += item to box
-                        row { cell(box) }
-                        row {
-                            val used = item.lastUsed?.let { " Last changed ${date.format(it)}." }.orEmpty()
-                            comment("${item.why}$used You lose: ${item.cost}")
-                        }
-                    }
-                }
+        // Plain wrapping text rather than a form layout: a form layout stops shrinking at some width and cuts text off.
+        val content = JPanel(VerticalLayout(JBUI.scale(2))).apply { border = JBUI.Borders.empty(0, 6, 8, 6) }
+        if (items.isEmpty()) content.add(wrapping("Nothing to clean up in the places BuildMedic checks."))
+        items.groupBy { it.category }.forEach { (category, group) ->
+            content.add(TitledSeparator("$category  (${gb(group.sumOf { it.sizeKb } / 1024)})"))
+            group.forEach { item ->
+                val box = JBCheckBox("${item.title}  —  ${gb(item.sizeKb / 1024)}", item.recommended)
+                box.minimumSize = Dimension(0, box.preferredSize.height) // a long title shortens with "…" instead of holding the tab wide
+                box.toolTipText = box.text
+                box.addActionListener { updateTotal() }
+                made += item to box
+                content.add(box)
+                val used = item.lastUsed?.let { " Last changed ${date.format(it)}." }.orEmpty()
+                content.add(wrapping("${verb(item.disposal)}. ${item.why}$used You lose: ${item.cost}", comment = true))
             }
         }
         boxes = made
@@ -123,7 +138,15 @@ class DiskTab(private val project: Project) {
         updateTotal()
     }
 
-    private fun verb(d: Disposal) = if (d == Disposal.DELETE) "deleted for good" else "moved to the Trash"
+    /** Text that wraps to whatever width it gets. [comment] makes it small and grey, like Studio's own hints. */
+    private fun wrapping(text: String, comment: Boolean = false) = JBTextArea(text).apply {
+        isEditable = false; isFocusable = false; isOpaque = false
+        lineWrap = true; wrapStyleWord = true
+        font = if (comment) JBUI.Fonts.smallFont() else JBUI.Fonts.label()
+        if (comment) { foreground = UIUtil.getContextHelpForeground(); border = JBUI.Borders.empty(0, 24, 8, 0) }
+    }
+
+    private fun verb(d: Disposal) = if (d == Disposal.DELETE) "Deleted for good" else "Moved to the Trash"
 
     private fun selected() = boxes.filter { it.second.isSelected }.map { it.first }
 

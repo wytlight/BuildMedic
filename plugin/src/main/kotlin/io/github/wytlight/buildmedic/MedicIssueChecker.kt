@@ -57,7 +57,7 @@ class MedicIssueChecker : GradleIssueChecker {
             }
             // Every cause but a full disk is fixed, or finished off, by fresh daemons.
             if (diagnoses.any { it.cause != Cause.DISK_FULL }) {
-                notification.addAction(NotificationAction.createSimple("Stop daemons") { stopDaemons(project, retry) })
+                notification.addAction(NotificationAction.createSimpleExpiring("Stop daemons") { stopDaemons(project, retry) }) // the result pop-up takes over
             }
         }
         notification.notify(project)

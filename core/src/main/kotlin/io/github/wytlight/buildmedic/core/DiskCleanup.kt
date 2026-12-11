@@ -97,7 +97,7 @@ object DiskCleanup {
                 },
                 settings.takeIf { it.isNotEmpty() }?.let {
                     item("Old Android Studio versions", "$name settings and plugins", it, why,
-                        "That version's settings; yours were copied when you upgraded. Goes to the Trash.", Disposal.TRASH, older)
+                        "That version's settings; yours were copied when you upgraded.", Disposal.TRASH, older)
                 },
             )
         }
@@ -128,7 +128,7 @@ object DiskCleanup {
             item("Old Android Studio apps", app.name, listOf(app),
                 "Another Android Studio app (${studioDataDirName(app) ?: "unknown version"}); you are running " +
                     "${env.studioApp?.name ?: "a different one"}. Remove only if you no longer use it.",
-                "The app itself. Goes to the Trash.", Disposal.TRASH, recommended = false)
+                "The app itself.", Disposal.TRASH, recommended = false)
         }
 
     private fun isStudioApp(app: Path) = app.resolve("Contents/Info.plist").let { plist ->
@@ -259,13 +259,13 @@ object DiskCleanup {
             if (dir == null || name in env.runningAvds) return@mapNotNull null
             item("Emulators", displayName(dir) ?: name, listOf(dir, ini),
                 "An emulator in Device Manager. Device Manager's Wipe Data frees less but keeps the device.",
-                "This emulator with its apps, data and snapshots. Goes to the Trash.", Disposal.TRASH, recommended = false)
+                "This emulator with its apps, data and snapshots.", Disposal.TRASH, recommended = false)
         }
         val known = inis.values.filterNotNull().toSet()
         val orphans = entries.filter { it.isDirectory() && it !in known && !Files.isSymbolicLink(it) }.map { dir ->
             item("Emulators", "${dir.name} (not in Device Manager)", listOf(dir),
                 "Device Manager doesn't list this folder, so it's left over or a manual backup.",
-                "Whatever this copy holds. Goes to the Trash.", Disposal.TRASH, recommended = false)
+                "Whatever this copy holds.", Disposal.TRASH, recommended = false)
         }
         return listed + orphans
     }
