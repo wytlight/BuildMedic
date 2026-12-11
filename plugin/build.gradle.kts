@@ -1,5 +1,6 @@
 // Android Studio plugin: UI and wiring only; logic lives in :core.
 import java.util.Properties
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
 plugins {
@@ -23,7 +24,11 @@ val studioPath: String = Properties()
 
 kotlin {
     jvmToolchain(21)
-    compilerOptions { apiVersion = KotlinVersion.KOTLIN_2_3 }
+    compilerOptions {
+        apiVersion = KotlinVersion.KOTLIN_2_3
+        // No compatibility bridges for interface defaults: they show up as "deprecated API overridden" in the verifier.
+        jvmDefault = JvmDefaultMode.NO_COMPATIBILITY
+    }
 }
 
 dependencies {
@@ -41,5 +46,17 @@ intellijPlatform {
             sinceBuild = "261"
             untilBuild = provider { null }
         }
+        changeNotes = """
+            <p>First release.</p>
+            <ul>
+              <li>Explains out-of-memory, vanished-daemon, full-disk and lock failures, with a one-click fix.</li>
+              <li>Memory settings tab: effective limits, where they come from, suggestions for this Mac.</li>
+              <li>Disk tab: safe cleanup of old Studio versions, Gradle caches, build folders, emulators and logs.</li>
+              <li>Cleanup reminder after Studio updates and every 4 weeks.</li>
+            </ul>
+        """.trimIndent()
+    }
+    pluginVerification {
+        ides { local(file(studioPath)) }
     }
 }

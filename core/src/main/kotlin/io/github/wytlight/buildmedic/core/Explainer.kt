@@ -46,7 +46,7 @@ object Explainer {
         "Kotlin compiler out of memory",
         "Kotlin code is compiled in a separate process, the Kotlin daemon. Its memory limit comes from " +
             "kotlin.daemon.jvmargs, or from Gradle's own limit (org.gradle.jvmargs) when that isn't set, and it was too small.",
-        "Set kotlin.daemon.jvmargs=-Xmx2g (or higher on big projects) in gradle.properties, then stop the old daemons " +
+        "Set kotlin.daemon.jvmargs=-Xmx2g (or higher on big projects) in your own gradle.properties, then stop the old daemons " +
             "so the new limit takes effect.",
         "kotlin.daemon.jvmargs",
     )
@@ -56,7 +56,7 @@ object Explainer {
         "Gradle out of memory",
         "The Gradle daemon, the background process that runs your build, used up all the memory it is allowed" +
             (xmxMb?.let { " (${mb(it)})" } ?: "") + ".",
-        "Raise -Xmx in org.gradle.jvmargs in gradle.properties" +
+        "Raise -Xmx in org.gradle.jvmargs in your own gradle.properties" +
             (xmxMb?.let { ", for example to ${mb(maxOf(it * 2, 2048))}" } ?: "") +
             ", then stop the old daemons. A running daemon can't be given more memory, only stopped, and the next build will be a bit slower while it warms up.",
         "org.gradle.jvmargs",
@@ -67,7 +67,7 @@ object Explainer {
         "Gradle out of Metaspace",
         "Metaspace is the memory Java uses for loaded code, separate from the main memory limit. Builds with many " +
             "modules and plugins need a lot of it" + (current?.let { "; the limit is $it" } ?: "") + ".",
-        "Raise -XX:MaxMetaspaceSize in org.gradle.jvmargs (1g is a common value for large projects), then stop the old daemons.",
+        "Raise -XX:MaxMetaspaceSize in org.gradle.jvmargs in your own gradle.properties (1g is a common value for large projects), then stop the old daemons.",
         "org.gradle.jvmargs",
     )
 

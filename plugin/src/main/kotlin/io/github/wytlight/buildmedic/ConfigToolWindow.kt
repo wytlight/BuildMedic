@@ -1,119 +1,228 @@
 package io.github.wytlight.buildmedic
 
-import com.intellij.build.issue.quickfix.OpenFileQuickFix
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.text.StringUtil.escapeXmlEntities
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.newvfs.BulkFileListener
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
+import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.components.panels.VerticalLayout
 import com.intellij.ui.content.ContentFactory
-import com.intellij.util.ui.HTMLEditorKitBuilder
+import com.intellij.util.ui.JBUI
+import io.github.wytlight.buildmedic.Ui.setLink
 import io.github.wytlight.buildmedic.core.Advice
 import io.github.wytlight.buildmedic.core.ConfigAdvisor
 import io.github.wytlight.buildmedic.core.ConfigAdvisor.gb
 import io.github.wytlight.buildmedic.core.Daemons
 import io.github.wytlight.buildmedic.core.GradleProperties
+import io.github.wytlight.buildmedic.core.Recommendation
 import io.github.wytlight.buildmedic.core.Source
+import java.awt.BorderLayout
+import java.awt.Color
+import java.awt.datatransfer.StringSelection
 import java.lang.management.ManagementFactory
 import java.nio.file.Path
-import javax.swing.JEditorPane
-import javax.swing.event.HyperlinkEvent
+import javax.swing.JComponent
+import javax.swing.JLabel
+import javax.swing.JPanel
+import javax.swing.Timer
 
-/** The "BuildMedic" side panel: effective memory settings, what they add up to, and what to change. */
+/** The "BuildMedic" side panel: the Memory settings tab, then the Disk tab. */
 class BuildMedicToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
-        val pane = JEditorPane().apply {
-            editorKit = HTMLEditorKitBuilder.simple()
-            isEditable = false
-            text = "Reading settings…"
-        }
-        val projectDir = project.basePath?.let(Path::of)
-        pane.addHyperlinkListener { e ->
-            if (e.eventType != HyperlinkEvent.EventType.ACTIVATED || projectDir == null) return@addHyperlinkListener
-            when (val link = e.description) {
-                "refresh" -> refresh(pane, projectDir)
-                "stop" -> stopDaemons(project, retry = null)
-                else -> link.removePrefix("open:").let { key ->
-                    OpenFileQuickFix.showFile(project, GradleProperties.fileFor(key, projectDir), key)
-                }
-            }
-        }
-        toolWindow.contentManager.addContent(ContentFactory.getInstance().createContent(JBScrollPane(pane), "Memory settings", false))
-        toolWindow.contentManager.addContent(ContentFactory.getInstance().createContent(DiskTab(project).component, "Disk", false))
-        if (projectDir == null) {
-            pane.text = "Open a Gradle project to see its memory settings."
+        val factory = ContentFactory.getInstance()
+        if (!SystemInfo.isMac) { // reads processes with ps and du, and macOS folders
+            toolWindow.contentManager.addContent(factory.createContent(JLabel("BuildMedic supports macOS only for now."), "", false))
             return
         }
-        refresh(pane, projectDir)
+        val memory = MemoryTab(project)
+        toolWindow.contentManager.addContent(factory.createContent(memory.component, "Memory settings", false))
+        toolWindow.contentManager.addContent(factory.createContent(DiskTab(project).component, "Disk", false))
+        memory.refresh()
         // Refresh by itself when any gradle.properties is saved (project's or personal), so it never shows stale values.
         project.messageBus.connect(toolWindow.disposable).subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
             override fun after(events: List<VFileEvent>) {
-                if (events.any { it.path.endsWith("/gradle.properties") }) refresh(pane, projectDir)
+                if (events.any { it.path.endsWith("/gradle.properties") }) memory.refresh()
             }
         })
     }
+}
 
-    private fun refresh(pane: JEditorPane, projectDir: Path) {
+/** Effective memory settings, what they add up to, and which file to change. Short at first; details fold out. */
+private class MemoryTab(private val project: Project) {
+    private val content = Ui.WidthTracking().apply { border = JBUI.Borders.empty(12, 14, 16, 14) }
+    private val scroll = JBScrollPane(content).apply { border = null }
+    val component: JComponent = scroll
+    private val projectDir = project.basePath?.let(Path::of)
+    private val open = mutableSetOf<String>() // folded parts the user opened, kept across refreshes
+
+    init { content.add(Ui.text("Reading settings…", muted = true)) }
+
+    fun refresh() {
+        val dir = projectDir ?: return show { add(Ui.text("Open a Gradle project to see its memory settings.", muted = true)) }
         ApplicationManager.getApplication().executeOnPooledThread {
             val ramMb = (ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean).totalMemorySize / MB
             val studioMb = Runtime.getRuntime().maxMemory() / MB
-            val advice = ConfigAdvisor.advise(ConfigAdvisor.settings(projectDir), ramMb, studioMb, Daemons.emulatorsMb())
-            val html = render(advice)
-            ApplicationManager.getApplication().invokeLater { pane.text = html; pane.caretPosition = 0 }
+            val advice = ConfigAdvisor.advise(ConfigAdvisor.settings(dir), ramMb, studioMb, Daemons.emulatorsMb())
+            ApplicationManager.getApplication().invokeLater { show { render(advice, dir) } }
         }
     }
 
-    private fun render(a: Advice): String = buildString {
-        fun e(s: String) = escapeXmlEntities(s)
-        append("<html><body style='margin:8px'>")
-        append("<p><a href='refresh'>Refresh</a></p>")
+    /** Rebuilds the tab, keeping the scroll position. */
+    private fun show(build: JPanel.() -> Unit) {
+        val at = scroll.viewport.viewPosition
+        content.removeAll()
+        content.build()
+        content.revalidate(); content.repaint()
+        ApplicationManager.getApplication().invokeLater { scroll.viewport.viewPosition = at }
+    }
 
-        append("<h3>Memory budget</h3><table>")
-        a.budget.forEach { append("<tr><td>${e(it.what)}</td><td align='right'><b>${gb(it.mb)}</b></td><td>${e(it.note)}</td></tr>") }
-        val over = a.totalMb > a.ramMb
-        append("<tr><td><b>Total</b></td><td align='right'><b>${gb(a.totalMb)}</b></td><td>")
-        append(if (over) "<b>more than</b> your ${gb(a.ramMb)} of RAM" else "of ${gb(a.ramMb)} RAM")
-        append("</td></tr></table>")
-        append("<p>These are upper limits. Daemons grow towards them during big builds and don't give memory back until stopped.</p>")
-
+    private fun JPanel.render(a: Advice, dir: Path) {
+        summary(a)
         if (a.findings.isNotEmpty()) {
-            append("<h3>Worth a look</h3>")
-            a.findings.forEach { f ->
-                append("<p><b>${e(f.title)}</b><br>${e(f.detail)}")
-                f.settingKey?.let { append("<br><a href='open:$it'>Open the file that sets $it</a>") }
-                append("</p>")
+            add(section("Worth a look"))
+            a.findings.forEachIndexed { i, f ->
+                val extra = listOfNotNull(f.settingKey?.let { key ->
+                    Ui.link("Open the file that sets it") { openGradleProperties(project, GradleProperties.fileFor(key, dir), key) }
+                })
+                add(Ui.Card(Ui.warn).apply {
+                    add(Ui.text(f.title, bold = true))
+                    foldable("finding:$i", f.detail, extra)
+                }.hoverable())
             }
         }
 
-        val s = a.suggestion
-        append("<h3>Suggested for this Mac</h3>")
-        append("<p>Upper limits that fit next to Android Studio, running emulators and other apps:</p>")
-        append("<pre>org.gradle.jvmargs=-Xmx${s.gradleXmxMb / 1024}g -XX:MaxMetaspaceSize=${s.metaspaceMb / 1024}g\n")
-        append("kotlin.daemon.jvmargs=-Xmx${s.kotlinXmxMb / 1024}g</pre>")
-        append("<p>Small projects are fine with less. On very large projects, raise Gradle's limit only if builds still run out ")
-        append("of memory. After changing anything, <a href='stop'>stop the daemons</a> so the new values take effect ")
-        append("(a running daemon keeps its limit; the next build will be a bit slower while it warms up).</p>")
+        add(section("Suggested changes"))
+        if (a.recommendations.isEmpty()) add(Ui.Card(SETTLED).apply { add(Ui.text("Your settings already fit this Mac.")) })
+        a.recommendations.forEach { add(card(it, dir)) }
+        add(Ui.text("After changing anything, stop the daemons so the new limits apply.", muted = true))
+        add(Ui.row(Ui.dangerLink("Stop Gradle and Kotlin daemons…",
+            "Ends the background Gradle and Kotlin processes. A running build fails, and the next one starts slower.") {
+            val ok = Messages.showOkCancelDialog(project,
+                "Stop the Gradle and Kotlin daemons now?\n\nA build that's running will fail. The next build starts a bit slower while new daemons warm up.",
+                "BuildMedic: Stop Daemons?", "Stop Daemons", "Cancel", Messages.getQuestionIcon())
+            if (ok == Messages.OK) stopDaemons(project, retry = null)
+        }))
 
-        append("<h3>Settings and where they come from</h3><table>")
-        a.settings.forEach { st ->
-            val from = when (st.source) {
-                Source.USER -> "your personal Gradle settings"
-                Source.PROJECT -> "this project"
-                Source.DEFAULT -> "default"
-            }
-            // Only link settings that are actually set: an unset key would open a file where it doesn't appear.
-            val name = if (st.source == Source.DEFAULT) e(st.key) else "<a href='open:${st.key}'>${e(st.key)}</a>"
-            append("<tr><td>$name</td><td>${e(st.value ?: "-")}</td><td>$from")
-            st.hiddenProjectValue?.let { append("<br><i>replaces the project's: ${e(it)}</i>") }
-            append("</td></tr>")
-        }
-        append("</table></body></html>")
+        add(section("Where each setting comes from"))
+        settingsList(a, dir)
     }
 
-    private companion object { const val MB = 1024L * 1024 }
+    /** One line, the memory bar, and a legend whose swatches explain themselves on hover. */
+    private fun JPanel.summary(a: Advice) {
+        val over = a.totalMb > a.ramMb
+        add(JPanel(BorderLayout(Ui.gap(10), 0)).apply {
+            isOpaque = false
+            add(Ui.text("A big build can use up to ${gb(a.totalMb)} of your ${gb(a.ramMb)}" +
+                if (over) ", more than you have." else ".", bold = true).apply { if (over) foreground = Ui.danger }, BorderLayout.CENTER)
+            add(Ui.link("Refresh", "Read the settings and memory again") { refresh() }, BorderLayout.EAST)
+        })
+        val parts = a.budget.mapIndexed { i, line ->
+            Ui.UsageBar.Part(line.what, line.mb, PALETTE[i % PALETTE.size], "${line.what}: up to ${gb(line.mb)} (${line.note})")
+        }
+        add(Ui.UsageBar().apply {
+            this.parts = parts
+            capacity = a.ramMb
+            capacityTip = "Not claimed by any limit: ${gb((a.ramMb - a.totalMb).coerceAtLeast(0))} of your ${gb(a.ramMb)}"
+        })
+        add(Ui.row(*parts.map { Ui.swatch("${it.label} ${gb(it.value)}", it.color, it.tip) }.toTypedArray()))
+        add(Ui.text("These are ceilings, not memory in use: each process grows towards its limit during a big build " +
+            "and keeps it until stopped.", muted = true, small = true))
+    }
+
+    private fun card(r: Recommendation, dir: Path): JComponent {
+        val yours = r.where == Source.USER
+        val file = if (yours) GradleProperties.userFile() else dir.resolve("gradle.properties")
+        val line = "${r.key}=${r.line}"
+        return Ui.Card(SUGGESTION).apply {
+            add(Ui.text(r.title, bold = true))
+            add(Ui.text(r.gain))
+            add(codeBox(line))
+            add(Ui.text("${r.action} to " + if (yours) "your gradle.properties · this Mac only" else "the project's gradle.properties · whole team",
+                muted = true, small = true))
+            lateinit var copy: JLabel
+            copy = Ui.link("Copy line", "Copy this line, then paste it into the file yourself") {
+                CopyPasteManager.getInstance().setContents(StringSelection(line))
+                copy.setLink("Copied")
+                Timer(1500) { copy.setLink("Copy line") }.apply { isRepeats = false; start() }
+            }
+            val openFile = Ui.link("Open the file", file.toString()) { openGradleProperties(project, file, r.key) }
+            foldable("why:${r.key}:${r.where}", r.why, emptyList(), leading = listOf(copy, openFile))
+        }.hoverable()
+    }
+
+    /** Two cards: settings some gradle.properties sets, then the ones Gradle fills in itself. */
+    private fun JPanel.settingsList(a: Advice, dir: Path) {
+        val (set, builtIn) = a.settings.partition { it.source != Source.DEFAULT }
+        if (set.isNotEmpty()) add(Ui.Card(SETTLED).apply {
+            add(Ui.text("Set in a gradle.properties", muted = true, small = true))
+            set.forEachIndexed { i, st ->
+                if (i > 0) add(Ui.divider())
+                add(JPanel(BorderLayout(Ui.gap(8), 0)).apply {
+                    isOpaque = false
+                    add(Ui.text(st.key, bold = true), BorderLayout.CENTER)
+                    add(Ui.Pill(if (st.source == Source.USER) "Your file" else "Project's file"), BorderLayout.EAST)
+                })
+                add(codeBox(st.value.orEmpty()))
+                st.hiddenProjectValue?.let { add(Ui.text("Replaces the project's $it", muted = true, small = true)) }
+                add(Ui.row(Ui.link("Open the file", "Open the gradle.properties that sets ${st.key}") {
+                    openGradleProperties(project, GradleProperties.fileFor(st.key, dir), st.key)
+                }))
+            }
+        }.hoverable())
+        if (builtIn.isNotEmpty()) add(Ui.Card(SETTLED).apply {
+            add(Ui.text("Built into Gradle: no line in either file", muted = true, small = true))
+            builtIn.forEachIndexed { i, st ->
+                if (i > 0) add(Ui.divider())
+                add(JPanel(BorderLayout(Ui.gap(8), 0)).apply {
+                    isOpaque = false
+                    add(Ui.text(st.key, bold = true), BorderLayout.CENTER)
+                    add(Ui.Pill("Built in"), BorderLayout.EAST)
+                })
+                add(Ui.text(ConfigAdvisor.builtInValue(st.key), muted = true))
+            }
+        }.hoverable())
+    }
+
+    /** A value in code font on a slightly deeper background, like the suggested lines. */
+    private fun codeBox(value: String) = JPanel(BorderLayout()).apply {
+        background = Ui.raised(0.12)
+        border = JBUI.Borders.empty(8, 10)
+        add(Ui.text(value, mono = true), BorderLayout.CENTER)
+    }
+
+    /** A row of [leading] links plus "Why?", which folds out a [Ui.whyBox] holding [why] and [extra]. */
+    private fun JPanel.foldable(id: String, why: String, extra: List<JComponent>, leading: List<JComponent> = emptyList()) {
+        val box = Ui.whyBox(why, *extra.toTypedArray()).apply { isVisible = id in open }
+        lateinit var toggle: JLabel
+        toggle = Ui.link(if (id in open) "Why? ▾" else "Why? ▸", "What this is and what you gain") {
+            if (!open.remove(id)) open += id
+            box.isVisible = id in open
+            toggle.setLink(if (id in open) "Why? ▾" else "Why? ▸")
+            revalidate(); repaint()
+        }
+        add(Ui.row(*(leading + toggle).toTypedArray()))
+        add(box)
+    }
+
+    private fun section(title: String) = Ui.heading(title).apply { border = JBUI.Borders.emptyTop(10) }
+
+    private companion object {
+        const val MB = 1024L * 1024
+        val SUGGESTION: Color = JBColor(Color(0x4C8C5A), Color(0x5FA36E))
+        val SETTLED: Color = JBColor(Color(0x9E9E9E), Color(0x6E6E6E))
+        // Gradle, Metaspace, Kotlin, Studio, emulators, macOS and other apps: told apart by hue and lightness.
+        val PALETTE = listOf(
+            JBColor(Color(0x3F6FB5), Color(0x5B8FD9)), JBColor(Color(0x7FA9DE), Color(0x9CC1F0)),
+            JBColor(Color(0x8E5BB5), Color(0xB07FD9)), JBColor(Color(0xC9A227), Color(0xE0BC45)),
+            JBColor(Color(0x3E9C77), Color(0x5CC096)), JBColor(Color(0x8C8C8C), Color(0x9A9A9A)),
+        )
+    }
 }

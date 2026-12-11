@@ -46,7 +46,7 @@ class ConfigAdvisorTest {
     @Test fun `kotlin daemon copying a big Gradle limit is flagged`() {
         val a = advise(projectProps = "org.gradle.jvmargs=-Xmx8g\n")
         assertEquals(8192, a.mb("Kotlin daemon"))
-        assertTrue(a.findings.any { it.settingKey == "kotlin.daemon.jvmargs" })
+        assertTrue("copies Gradle's limit" in a.recommendations.single { it.key == "kotlin.daemon.jvmargs" }.why)
     }
 
     @Test fun `in-process Kotlin has no daemon`() =
@@ -63,6 +63,36 @@ class ConfigAdvisorTest {
         assertEquals(4096, a.mb("Gradle daemon"))
         assertTrue(a.findings.any { it.title == "Your personal org.gradle.jvmargs replaces the project's" })
         assertFalse(a.toString().contains("hunter2"))
+    }
+
+    private fun Advice.rec(where: Source, key: String) = recommendations.singleOrNull { it.where == where && it.key == key }
+
+    // 32 GB Mac, Studio 2 GB, no emulator: suggests Gradle 13 GB and Kotlin 6 GB.
+    @Test fun `nothing set - a shared minimum for the team, personal limits for this Mac`() {
+        val a = advise(studio = 2048)
+        assertEquals(ConfigAdvisor.TEAM_MINIMUM, a.rec(Source.PROJECT, "org.gradle.jvmargs")!!.line)
+        assertEquals("-Xmx13g -XX:MaxMetaspaceSize=1g", a.rec(Source.USER, "org.gradle.jvmargs")!!.line)
+        assertEquals("-Xmx6g", a.rec(Source.USER, "kotlin.daemon.jvmargs")!!.line)
+    }
+
+    @Test fun `a personal line keeps the project's other options`() {
+        val a = advise(projectProps = "org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8\n", studio = 2048)
+        assertEquals(null, a.rec(Source.PROJECT, "org.gradle.jvmargs"))
+        val r = a.rec(Source.USER, "org.gradle.jvmargs")!!
+        assertEquals("Add" to "-Xmx13g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8", r.action to r.line)
+    }
+
+    @Test fun `a personal line that lowers the limit and drops options is fixed`() {
+        val a = advise(userProps = "org.gradle.jvmargs=-Xmx1g\n", projectProps = "org.gradle.jvmargs=-Xmx4g -XX:+UseParallelGC\n", studio = 2048)
+        val r = a.rec(Source.USER, "org.gradle.jvmargs")!!
+        assertEquals("Change" to "-Xmx13g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC", r.action to r.line)
+        assertTrue("lowers the project's limit" in r.why && "drops the project's -XX:+UseParallelGC" in r.why, r.why)
+    }
+
+    @Test fun `settings that already fit get no recommendation`() {
+        val a = advise(userProps = "org.gradle.jvmargs=-Xmx13g -XX:MaxMetaspaceSize=1g\nkotlin.daemon.jvmargs=-Xmx6g\n",
+            projectProps = "org.gradle.jvmargs=-Xmx2g\n", studio = 2048)
+        assertEquals(emptyList(), a.recommendations)
     }
 
     @Test fun `suggestions fit in RAM next to Studio and an emulator`() {

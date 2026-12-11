@@ -16,6 +16,9 @@ object GradleProperties {
         return listOf(gradleUserHome.resolve("gradle.properties"), project).firstOrNull { defines(it, key) } ?: project
     }
 
+    /** ~/.gradle/gradle.properties: applies to every project on this Mac and beats each project's own file. */
+    fun userFile(gradleUserHome: Path = defaultUserHome()): Path = gradleUserHome.resolve("gradle.properties")
+
     fun defaultUserHome(): Path =
         System.getenv("GRADLE_USER_HOME")?.let(Path::of) ?: Path.of(System.getProperty("user.home"), ".gradle")
 

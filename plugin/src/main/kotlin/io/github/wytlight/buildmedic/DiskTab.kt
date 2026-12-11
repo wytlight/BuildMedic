@@ -26,6 +26,9 @@ import java.awt.BorderLayout
 import java.awt.Desktop
 import java.awt.Dimension
 import java.nio.file.Path
+import com.intellij.ui.JBColor
+import java.awt.Color
+import java.nio.file.Files
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import javax.swing.JButton
@@ -46,8 +49,11 @@ fun scanEnv(project: Project) = ScanEnv(
 class DiskTab(private val project: Project) {
     val component = JPanel(BorderLayout())
     // A wrapping text area, not a label: a label can't wrap and would stop the whole tab from getting narrower.
-    private val status = wrapping("Click Scan to measure what can be cleaned up. Nothing is removed without asking.")
-        .apply { border = JBUI.Borders.empty(4, 6) }
+    private val status = Ui.text("Click Scan to measure what can be cleaned up. Nothing is removed without asking.")
+    // The disk at a glance: what's ticked, what else was found, everything else, and what's free.
+    private val bar = Ui.UsageBar()
+    private val legend = JPanel(BorderLayout()).apply { isOpaque = false }
+    private var found: List<CleanupItem> = emptyList()
     // Follows the panel's width, so explanations wrap instead of needing a sideways scroll.
     private val list = object : JPanel(BorderLayout()), Scrollable {
         override fun getPreferredScrollableViewportSize() = preferredSize
@@ -60,9 +66,14 @@ class DiskTab(private val project: Project) {
     private var boxes: List<Pair<CleanupItem, JBCheckBox>> = emptyList()
 
     init {
-        val top = JPanel(BorderLayout()).apply {
-            add(JButton("Scan").apply { addActionListener { scan() } }, BorderLayout.WEST)
-            add(status, BorderLayout.CENTER)
+        val top = JPanel(VerticalLayout(Ui.gap(8))).apply {
+            border = JBUI.Borders.empty(10, 14, 8, 14)
+            add(JPanel(BorderLayout(Ui.gap(10), 0)).apply {
+                add(JButton("Scan").apply { addActionListener { scan() } }, BorderLayout.WEST)
+                add(status, BorderLayout.CENTER)
+            })
+            add(bar)
+            add(legend)
         }
         cleanButton.addActionListener { confirmAndClean() }
         val props = PropertiesComponent.getInstance()
@@ -78,6 +89,7 @@ class DiskTab(private val project: Project) {
         component.add(JBScrollPane(list), BorderLayout.CENTER)
         component.add(bottom, BorderLayout.SOUTH)
         component.putClientProperty(DiskTab::class.java, this) // lets the reminder show its results here
+        updateBar()
     }
 
     private fun env() = scanEnv(project)
@@ -113,8 +125,9 @@ class DiskTab(private val project: Project) {
         val date = DateTimeFormatter.ofPattern("d MMM yyyy").withZone(ZoneId.systemDefault())
         val made = mutableListOf<Pair<CleanupItem, JBCheckBox>>()
         // Plain wrapping text rather than a form layout: a form layout stops shrinking at some width and cuts text off.
-        val content = JPanel(VerticalLayout(JBUI.scale(2))).apply { border = JBUI.Borders.empty(0, 6, 8, 6) }
-        if (items.isEmpty()) content.add(wrapping("Nothing to clean up in the places BuildMedic checks."))
+        this.found = items
+        val content = JPanel(VerticalLayout(Ui.gap(6))).apply { border = JBUI.Borders.empty(4, 14, 12, 14) }
+        if (items.isEmpty()) content.add(Ui.text("Nothing to clean up in the places BuildMedic checks."))
         items.groupBy { it.category }.forEach { (category, group) ->
             content.add(TitledSeparator("$category  (${gb(group.sumOf { it.sizeKb } / 1024)})"))
             group.forEach { item ->
@@ -125,7 +138,8 @@ class DiskTab(private val project: Project) {
                 made += item to box
                 content.add(box)
                 val used = item.lastUsed?.let { " Last changed ${date.format(it)}." }.orEmpty()
-                content.add(wrapping("${verb(item.disposal)}. ${item.why}$used You lose: ${item.cost}", comment = true))
+                content.add(Ui.text("${verb(item.disposal)}. ${item.why}$used You lose: ${item.cost}", muted = true, small = true)
+                    .apply { border = JBUI.Borders.empty(0, 24, 10, 0) })
             }
         }
         boxes = made
@@ -138,14 +152,6 @@ class DiskTab(private val project: Project) {
         updateTotal()
     }
 
-    /** Text that wraps to whatever width it gets. [comment] makes it small and grey, like Studio's own hints. */
-    private fun wrapping(text: String, comment: Boolean = false) = JBTextArea(text).apply {
-        isEditable = false; isFocusable = false; isOpaque = false
-        lineWrap = true; wrapStyleWord = true
-        font = if (comment) JBUI.Fonts.smallFont() else JBUI.Fonts.label()
-        if (comment) { foreground = UIUtil.getContextHelpForeground(); border = JBUI.Borders.empty(0, 24, 8, 0) }
-    }
-
     private fun verb(d: Disposal) = if (d == Disposal.DELETE) "Deleted for good" else "Moved to the Trash"
 
     private fun selected() = boxes.filter { it.second.isSelected }.map { it.first }
@@ -154,6 +160,34 @@ class DiskTab(private val project: Project) {
         val kb = selected().sumOf { it.sizeKb }
         cleanButton.text = "Clean Up Selected (${gb(kb / 1024)})…"
         cleanButton.isEnabled = kb > 0
+        updateBar()
+    }
+
+    private fun updateBar() {
+        val store = runCatching { Files.getFileStore(Path.of(System.getProperty("user.home"))) }.getOrNull() ?: return
+        val totalMb = store.totalSpace / MB
+        val usedMb = (store.totalSpace - store.usableSpace) / MB
+        val tickedMb = selected().sumOf { it.sizeKb } / 1024
+        val foundMb = found.sumOf { it.sizeKb } / 1024
+        val parts = listOf(
+            Ui.UsageBar.Part("Ticked", tickedMb, TICKED, "Ticked to clean up: ${gb(tickedMb)}"),
+            Ui.UsageBar.Part("Found, not ticked", foundMb - tickedMb, FOUND, "Found but not ticked: ${gb(foundMb - tickedMb)}"),
+            Ui.UsageBar.Part("Everything else", (usedMb - foundMb).coerceAtLeast(0), OTHER, "Used by everything else: ${gb((usedMb - foundMb).coerceAtLeast(0))}"),
+        ).filter { it.value > 0 }
+        bar.parts = parts
+        bar.capacity = totalMb
+        bar.capacityTip = "Free: ${gb(totalMb - usedMb)} of ${gb(totalMb)}"
+        legend.removeAll()
+        legend.add(Ui.row(*(parts.map { Ui.swatch("${it.label} ${gb(it.value)}", it.color, it.tip) } +
+            Ui.swatch("Free ${gb(totalMb - usedMb)}", Ui.raised(0.14), bar.capacityTip)).toTypedArray()), BorderLayout.CENTER)
+        legend.revalidate(); legend.repaint()
+    }
+
+    private companion object {
+        const val MB = 1024L * 1024
+        val TICKED: Color = JBColor(Color(0x4C8C5A), Color(0x5FA36E))
+        val FOUND: Color = JBColor(Color(0xC9A227), Color(0xE0BC45))
+        val OTHER: Color = JBColor(Color(0x8C8C8C), Color(0x7A7A7A))
     }
 
     private fun confirmAndClean() {

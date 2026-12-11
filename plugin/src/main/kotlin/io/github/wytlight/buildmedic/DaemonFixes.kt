@@ -1,5 +1,6 @@
 package io.github.wytlight.buildmedic
 
+import com.intellij.openapi.util.SystemInfo
 import com.android.tools.idea.gradle.project.build.GradleBuildState
 import com.android.tools.idea.gradle.project.build.invoker.GradleBuildInvoker
 import com.intellij.ide.util.PropertiesComponent
@@ -112,6 +113,7 @@ class BranchSwitchListener(private val project: Project) : BranchChangeListener 
     override fun branchWillChange(branchName: String) {}
 
     override fun branchHasChanged(branchName: String) {
+        if (!SystemInfo.isMac) return
         ApplicationManager.getApplication().executeOnPooledThread {
             val daemons = Daemons.list()
             if (daemons.isEmpty()) return@executeOnPooledThread

@@ -3,8 +3,15 @@
     <name>BuildMedic</name>
     <vendor url="https://github.com/wytlight/BuildMedic">wytlight</vendor>
     <description><![CDATA[
-        Explains failed Android builds (out of memory, full disk, stuck locks) in plain words
-        and offers a one-click fix. Also gives memory config advice and safe disk cleanup.
+<p>When a big Android build fails because of memory, a full disk or a stuck lock, BuildMedic explains why in plain words and offers a one-click fix.</p>
+<ul>
+  <li><b>Failure explainer.</b> Out of memory (Gradle, Kotlin compiler, Metaspace), daemons that vanished, full disk and stuck locks: what happened and what to change, in the Build window and a pop-up.</li>
+  <li><b>One-click fixes.</b> Stop the Gradle and Kotlin daemons, then sync or build again. Asks first if one looks busy. Optional stop after switching Git branches.</li>
+  <li><b>Memory settings.</b> Your effective Gradle and Kotlin memory limits, which <code>gradle.properties</code> each comes from, risky combinations, and limits that fit your Mac.</li>
+  <li><b>Disk cleanup.</b> Old Android Studio versions, Gradle caches and downloads, build folders, emulators, heap dumps and daemon logs, with sizes and what you lose. Nothing is removed without your confirmation; your own data goes to the Trash.</li>
+  <li><b>Cleanup reminder</b> after Android Studio updates and every 4 weeks, only when at least 1 GB can go safely.</li>
+</ul>
+<p>macOS only for now. Open source: <a href="https://github.com/wytlight/BuildMedic">github.com/wytlight/BuildMedic</a>.</p>
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>

@@ -1,5 +1,6 @@
 package io.github.wytlight.buildmedic
 
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.build.issue.BuildIssue
 import com.intellij.build.issue.BuildIssueQuickFix
 import com.intellij.build.issue.quickfix.OpenFileQuickFix
@@ -16,7 +17,12 @@ import io.github.wytlight.buildmedic.core.Explainer
 import io.github.wytlight.buildmedic.core.GradleProperties
 import org.jetbrains.plugins.gradle.issue.GradleIssueChecker
 import org.jetbrains.plugins.gradle.issue.GradleIssueData
+import com.intellij.openapi.actionSystem.DataContext
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.vfs.LocalFileSystem
+import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 
 private val LOG = Logger.getInstance("BuildMedic")
 
@@ -49,14 +55,14 @@ class MedicIssueChecker : GradleIssueChecker {
         val notification = NotificationGroupManager.getInstance().getNotificationGroup("BuildMedic")
             .createNotification("BuildMedic: ${first.title}", first.fix + also, NotificationType.ERROR)
         if (project != null) {
+            // Memory limits depend on each Mac, so the fix goes in the user's own file, not the team's.
             first.settingKey?.let { key ->
-                val file = GradleProperties.fileFor(key, projectDir)
-                notification.addAction(NotificationAction.createSimple("Open ${file.fileName}") {
-                    OpenFileQuickFix.showFile(project, file, key)
+                notification.addAction(NotificationAction.createSimple("Open your gradle.properties") {
+                    openGradleProperties(project, GradleProperties.userFile(), key)
                 })
             }
             // Every cause but a full disk is fixed, or finished off, by fresh daemons.
-            if (diagnoses.any { it.cause != Cause.DISK_FULL }) {
+            if (SystemInfo.isMac && diagnoses.any { it.cause != Cause.DISK_FULL }) { // stopping daemons uses ps (macOS only for now)
                 notification.addAction(NotificationAction.createSimpleExpiring("Stop daemons") { stopDaemons(project, retry) }) // the result pop-up takes over
             }
         }
@@ -72,18 +78,38 @@ private class MedicIssue(diagnoses: List<Diagnosis>, projectDir: Path) : BuildIs
     init {
         val fixes = mutableListOf<BuildIssueQuickFix>()
         description = diagnoses.joinToString("\n\n") { d ->
-            val link = d.settingKey?.let { key ->
-                val file = GradleProperties.fileFor(key, projectDir)
-                val fix = OpenFileQuickFix(file, key).also { fixes += it }
-                "\n<a href=\"${fix.id}\">Open ${file.fileName} (${pretty(file)})</a>"
+            val links = d.settingKey?.let { key ->
+                val yours = OpenPropertiesFix(GradleProperties.userFile(), key, "buildmedic.open.user.$key").also { fixes += it }
+                val team = OpenPropertiesFix(projectDir.resolve("gradle.properties"), key, "buildmedic.open.project.$key").also { fixes += it }
+                "\n<a href=\"${yours.id}\">Open your gradle.properties</a> (this Mac only; it replaces the project's whole line, " +
+                    "so copy over the project's other options)" +
+                    "\n<a href=\"${team.id}\">Open the project's gradle.properties</a> (the whole team, through Git)"
             }.orEmpty()
-            "BuildMedic: ${d.title}\n${d.explanation}\n\nWhat to do: ${d.fix}$link"
+            "BuildMedic: ${d.title}\n${d.explanation}\n\nWhat to do: ${d.fix}$links"
         }
         quickFixes = fixes.distinctBy { it.id }
     }
 
     override fun getNavigatable(project: Project): Navigatable? = null
+}
 
-    private fun pretty(file: Path) =
-        if (file.startsWith(GradleProperties.defaultUserHome())) "your personal Gradle settings" else "this project"
+private class OpenPropertiesFix(private val file: Path, private val key: String, override val id: String) : BuildIssueQuickFix {
+    override fun runQuickFix(project: Project, dataContext: DataContext): CompletableFuture<*> {
+        openGradleProperties(project, file, key)
+        return CompletableFuture.completedFuture(null)
+    }
+}
+
+/** Opens a gradle.properties at [key], creating the file first if it doesn't exist yet (common for ~/.gradle). */
+fun openGradleProperties(project: Project, file: Path, key: String) {
+    // The personal file usually holds passwords and signing keys: opening it puts them on screen.
+    if (file == GradleProperties.userFile() && Messages.showOkCancelDialog(project,
+            "Your own gradle.properties often holds passwords and signing keys, and opening it shows them on screen.\n\n" +
+                "Check nobody can see your screen and you aren't recording or sharing it. " +
+                "To avoid opening it at all, use \"Copy line\" in BuildMedic's Memory settings tab and paste the line in yourself.",
+            "BuildMedic: Open Your gradle.properties?", "Open", "Cancel", Messages.getWarningIcon()) != Messages.OK) return
+    if (!Files.exists(file)) runCatching { Files.createDirectories(file.parent); Files.createFile(file) }
+        .onFailure { LOG.warn("BuildMedic couldn't create $file", it) }
+    LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file)
+    OpenFileQuickFix.showFile(project, file, key)
 }

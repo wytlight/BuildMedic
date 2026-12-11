@@ -1,5 +1,6 @@
 package io.github.wytlight.buildmedic
 
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
@@ -22,6 +23,7 @@ private const val LAST_BUILD_KEY = "buildmedic.cleanupReminder.lastBuild"
 /** On project open: after a Studio update or every few weeks, measure quietly and suggest a cleanup if it's worth it. */
 class CleanupReminder : ProjectActivity {
     override suspend fun execute(project: Project) {
+        if (!SystemInfo.isMac) return
         val props = PropertiesComponent.getInstance() // app-wide, so several open projects don't each remind
         if (!props.getBoolean(REMINDER_ON_KEY, true)) return
         val build = ApplicationInfo.getInstance().build.asString()
