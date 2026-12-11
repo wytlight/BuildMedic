@@ -52,6 +52,7 @@ class DiskTab(private val project: Project) {
         projectDir = project.basePath?.let(Path::of),
         studioApp = Path.of(PathManager.getHomePath()).parent, // ".../Android Studio.app/Contents" -> the app
         runningPids = Daemons.list().map { it.pid }.toSet(),
+        runningAvds = Daemons.runningAvds(),
     )
 
     fun scan() {
@@ -80,7 +81,8 @@ class DiskTab(private val project: Project) {
         }.queue()
     }
 
-    private fun show(items: List<CleanupItem>) {
+    private fun show(found: List<CleanupItem>) {
+        val items = found.filter { it.sizeKb >= 1024 } // under 1 MB isn't worth a line, and would read "0 MB"
         val date = DateTimeFormatter.ofPattern("d MMM yyyy").withZone(ZoneId.systemDefault())
         val made = mutableListOf<Pair<CleanupItem, JBCheckBox>>()
         val content = panel {
@@ -128,6 +130,7 @@ class DiskTab(private val project: Project) {
             if (delete.isNotEmpty()) append("Delete for good, ${gb(delete.sumOf { it.sizeKb } / 1024)}:\n${lines(delete)}\n\n")
             if (trash.isNotEmpty()) append("Move to the Trash, ${gb(trash.sumOf { it.sizeKb } / 1024)}:\n${lines(trash)}\n" +
                 "Space is only freed once you empty the Trash.\n\n")
+            if (items.any { it.stopsDaemons }) append("First stops the running Gradle and Kotlin daemons, so the next build starts cold.\n\n")
             append("You lose:\n")
             items.map { it.cost }.distinct().forEach { append("  • $it\n") }
         }
@@ -136,6 +139,17 @@ class DiskTab(private val project: Project) {
 
         object : Task.Backgroundable(project, "Cleaning up disk space", false) {
             override fun run(indicator: ProgressIndicator) {
+                if (items.any { it.stopsDaemons }) {
+                    // Gradle's folders can't go from under a daemon; never stop one mid-build.
+                    val daemons = Daemons.list()
+                    if (Daemons.busy(daemons).isNotEmpty()) {
+                        notify("A build is running, so nothing was removed. Try again when it's done.", NotificationType.WARNING)
+                        return
+                    }
+                    indicator.text = "Stopping daemons…"
+                    Daemons.stop(daemons)
+                }
+                indicator.text = "Removing…"
                 val r = DiskCleanup.clean(items, env()) { file ->
                     Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.MOVE_TO_TRASH) &&
                         Desktop.getDesktop().moveToTrash(file)
@@ -143,14 +157,15 @@ class DiskTab(private val project: Project) {
                 val text = buildString {
                     if (r.deletedKb > 0) append("Freed ${gb(r.deletedKb / 1024)}. ")
                     if (r.trashedKb > 0) append("Moved ${gb(r.trashedKb / 1024)} to the Trash; empty the Trash to free that space. ")
-                    if (r.failed.isNotEmpty()) append("${r.failed.size} item(s) could not be removed and were left alone.")
+                    if (r.failed.isNotEmpty()) append("${r.failed.size} ${if (r.failed.size == 1) "item" else "items"} could not be removed and were left alone.")
                 }
-                NotificationGroupManager.getInstance().getNotificationGroup("BuildMedic")
-                    .createNotification("BuildMedic: disk cleanup", text.ifBlank { "Nothing was removed." },
-                        if (r.failed.isEmpty()) NotificationType.INFORMATION else NotificationType.WARNING)
-                    .notify(project)
+                notify(text.ifBlank { "Nothing was removed." }, if (r.failed.isEmpty()) NotificationType.INFORMATION else NotificationType.WARNING)
                 ApplicationManager.getApplication().invokeLater { scan() }
             }
         }.queue()
     }
+
+    private fun notify(text: String, type: NotificationType) =
+        NotificationGroupManager.getInstance().getNotificationGroup("BuildMedic")
+            .createNotification("BuildMedic: disk cleanup", text, type).notify(project)
 }

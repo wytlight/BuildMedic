@@ -8,6 +8,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
+import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.exists
@@ -29,6 +30,8 @@ data class CleanupItem(
     val cost: String,
     val disposal: Disposal,
     val recommended: Boolean,
+    /** Gradle's own folders: running daemons must be stopped before these go, or their next build breaks. */
+    val stopsDaemons: Boolean = false,
 )
 
 /** What the scan needs to know about this Mac. [studioApp] is the running Android Studio, never offered for removal. */
@@ -37,6 +40,8 @@ data class ScanEnv(
     val projectDir: Path?,
     val studioApp: Path?,
     val runningPids: Set<Long>,
+    /** Names of running emulators, as `-avd <name>` gives them. Never offered for removal. */
+    val runningAvds: Set<String> = emptySet(),
     val applicationsDirs: List<Path> = listOf(Path.of("/Applications"), home.resolve("Applications")),
 )
 
@@ -51,6 +56,9 @@ object DiskCleanup {
             "old Android Studio apps" to ::oldStudioApps,
             "heap dumps and crash files" to ::crashFiles,
             "Gradle daemon logs" to ::daemonLogs,
+            "Gradle versions and downloads" to ::gradleCaches,
+            "build folders" to ::buildFolders,
+            "emulators" to ::emulators,
         )
         return steps.withIndex().flatMap { (i, step) ->
             progress("Measuring ${step.first} (${i + 1} of ${steps.size})…")
@@ -155,10 +163,121 @@ object DiskCleanup {
             "Nothing for building.", Disposal.DELETE, recommended = true))
     }
 
+    // --- Gradle: per-version caches and downloads, and the caches every version shares
+
+    private val unusedFor = Duration.ofDays(14)
+
+    private fun gradleCaches(env: ScanEnv): List<CleanupItem> {
+        val gradle = env.home.resolve(".gradle")
+        val caches = children(gradle.resolve("caches"))
+        val dists = children(gradle.resolve("wrapper/dists"))
+        val projectVersion = env.projectDir?.let(::wrapperVersion)
+        // daemon/<version> is left out: it holds the logs [daemonLogs] already offers.
+        val versions = (caches.map { it.name } + dists.map { distVersion(it.name) })
+            .filter { it.isNotEmpty() && it.first().isDigit() }.distinct()
+        val perVersion = versions.map { v ->
+            val paths = caches.filter { it.name == v } + dists.filter { distVersion(it.name) == v }
+            val used = lastUsed(paths)
+            val mine = v == projectVersion
+            val stale = used != null && used < Instant.now().minus(unusedFor)
+            item("Gradle versions", "Gradle $v", paths,
+                if (mine) "This project uses Gradle $v." else "Its own caches and the Gradle $v download. Gradle removes these itself after 30 days unused.",
+                if (mine) "A fresh download and a slow first build; Studio shows red code until you sync again."
+                else "A project still on Gradle $v downloads it again and builds slowly once.",
+                Disposal.DELETE, recommended = !mine && stale, stopsDaemons = true)
+        }
+        val downloads = caches.filter { Regex("modules-\\d+").matches(it.name) }
+        val rebuilt = caches.filter { Regex("(jars|build-cache|transforms)-\\d+").matches(it.name) }
+        return perVersion + listOfNotNull(
+            downloads.takeIf { it.isNotEmpty() }?.let {
+                item("Shared Gradle caches", "Downloaded libraries", it, "Every library any project has downloaded, shared by all Gradle versions.",
+                    "Every project downloads its libraries again on its next build: slow, and needs internet. Studio shows red code until you sync.",
+                    Disposal.DELETE, recommended = false, stopsDaemons = true)
+            },
+            rebuilt.takeIf { it.isNotEmpty() }?.let {
+                item("Shared Gradle caches", "Build cache and generated jars", it, "Results Gradle can reuse between builds; it trims old ones itself.",
+                    "The next build of each project does more work.", Disposal.DELETE, recommended = false, stopsDaemons = true)
+            },
+        )
+    }
+
+    /** "8.13" from the project's gradle/wrapper/gradle-wrapper.properties. */
+    fun wrapperVersion(projectDir: Path): String? =
+        Regex("gradle-(.+?)-(bin|all)\\.zip").find(readLoosely(projectDir.resolve("gradle/wrapper/gradle-wrapper.properties")))?.groupValues?.get(1)
+
+    private fun distVersion(dirName: String) = Regex("gradle-(.+?)-(bin|all)").matchEntire(dirName)?.groupValues?.get(1).orEmpty()
+
+    // --- Build folders in the open project
+
+    private fun buildFolders(env: ScanEnv): List<CleanupItem> {
+        val root = env.projectDir?.takeIf { it.isDirectory() } ?: return emptyList()
+        val found = mutableListOf<Path>()
+        // ponytail: 5 levels deep covers normal module layouts; deeper nesting isn't searched.
+        Files.walkFileTree(root, emptySet(), 5, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult = when {
+                dir == root -> FileVisitResult.CONTINUE
+                dir.name == "build" -> { found.add(dir); FileVisitResult.SKIP_SUBTREE }
+                dir.name.startsWith(".") || dir.name == "node_modules" -> FileVisitResult.SKIP_SUBTREE
+                else -> FileVisitResult.CONTINUE
+            }
+            override fun visitFileFailed(file: Path, exc: IOException) = FileVisitResult.CONTINUE
+        })
+        val gradleFiles = listOf("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
+        val modules = found.filter { b -> gradleFiles.any { b.parent.resolve(it).exists() } }
+        // A module folder holding nothing but build output: its source is on another branch.
+        val leftovers = found.filter { b -> children(b.parent).all { it == b || it.name == ".DS_Store" || it.name == ".gradle" } }
+        return listOfNotNull(
+            leftovers.takeIf { it.isNotEmpty() }?.let {
+                item("Build folders", "${it.size} leftover module ${if (it.size == 1) "folder" else "folders"} (${it.joinToString { b -> b.parent.name }})", it,
+                    "These folders hold only build output; their source isn't on this branch, so they're left from another branch.",
+                    "If you switch back to that branch, those modules build from scratch.", Disposal.DELETE, recommended = true)
+            },
+            modules.takeIf { it.isNotEmpty() }?.let {
+                item("Build folders", "This project's build output (${it.size} ${if (it.size == 1) "module" else "modules"})", it,
+                    "Everything the last builds produced. It comes back on the next build.",
+                    "The next build is a full rebuild.", Disposal.DELETE, recommended = false)
+            },
+        )
+    }
+
+    // --- Emulators: ~/.android/avd/<name>.ini points at the emulator's folder
+
+    // ponytail: ANDROID_AVD_HOME / ANDROID_USER_HOME aren't honoured; add when someone moves their emulators.
+    private fun avdRoot(home: Path) = home.resolve(".android/avd")
+
+    private fun emulators(env: ScanEnv): List<CleanupItem> {
+        val root = avdRoot(env.home)
+        val entries = children(root)
+        val inis = entries.filter { it.name.endsWith(".ini") && Files.isRegularFile(it) }.associateWith { ini ->
+            val text = readLoosely(ini)
+            val abs = Regex("(?m)^path=(.+)$").find(text)?.groupValues?.get(1)?.trim()?.let(Path::of)
+            val rel = Regex("(?m)^path.rel=(.+)$").find(text)?.groupValues?.get(1)?.trim()?.let { env.home.resolve(".android").resolve(it) }
+            listOfNotNull(abs, rel).map { it.normalize() }.firstOrNull { it.startsWith(root) && it.isDirectory() }
+        }
+        val listed = inis.mapNotNull { (ini, dir) ->
+            val name = ini.name.removeSuffix(".ini")
+            if (dir == null || name in env.runningAvds) return@mapNotNull null
+            item("Emulators", displayName(dir) ?: name, listOf(dir, ini),
+                "An emulator in Device Manager. Device Manager's Wipe Data frees less but keeps the device.",
+                "This emulator with its apps, data and snapshots. Goes to the Trash.", Disposal.TRASH, recommended = false)
+        }
+        val known = inis.values.filterNotNull().toSet()
+        val orphans = entries.filter { it.isDirectory() && it !in known && !Files.isSymbolicLink(it) }.map { dir ->
+            item("Emulators", "${dir.name} (not in Device Manager)", listOf(dir),
+                "Device Manager doesn't list this folder, so it's left over or a manual backup.",
+                "Whatever this copy holds. Goes to the Trash.", Disposal.TRASH, recommended = false)
+        }
+        return listed + orphans
+    }
+
+    private fun displayName(avd: Path) =
+        Regex("(?m)^avd.ini.displayname=(.+)$").find(readLoosely(avd.resolve("config.ini")))?.groupValues?.get(1)?.trim()
+
     // --- Helpers
 
-    private fun item(category: String, title: String, paths: List<Path>, why: String, cost: String, disposal: Disposal, recommended: Boolean) =
-        CleanupItem(category, title, paths, sizeKb(paths), lastUsed(paths), why, cost, disposal, recommended)
+    private fun item(category: String, title: String, paths: List<Path>, why: String, cost: String, disposal: Disposal,
+                     recommended: Boolean, stopsDaemons: Boolean = false) =
+        CleanupItem(category, title, paths, sizeKb(paths), lastUsed(paths), why, cost, disposal, recommended, stopsDaemons)
 
     private fun children(dir: Path): List<Path> =
         if (Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) runCatching { dir.listDirectoryEntries() }.getOrDefault(emptyList()) else emptyList()
@@ -172,8 +291,9 @@ object DiskCleanup {
         return out.lines().sumOf { it.substringBefore('\t').trim().toLongOrNull() ?: 0 }
     }
 
-    private fun lastUsed(paths: List<Path>): Instant? =
-        paths.mapNotNull { runCatching { Files.getLastModifiedTime(it, LinkOption.NOFOLLOW_LINKS).toInstant() }.getOrNull() }.maxOrNull()
+    /** Newest change to the paths or, for folders, to anything directly inside: a folder's own date misses edits to its files. */
+    private fun lastUsed(paths: List<Path>): Instant? = (paths + paths.flatMap(::children))
+        .mapNotNull { runCatching { Files.getLastModifiedTime(it, LinkOption.NOFOLLOW_LINKS).toInstant() }.getOrNull() }.maxOrNull()
 
     // --- Cleaning
 
@@ -204,11 +324,15 @@ object DiskCleanup {
     fun isSafe(path: Path, env: ScanEnv): Boolean {
         val p = path.normalize()
         if (!p.isAbsolute || Files.isSymbolicLink(p) || p == env.studioApp) return false
-        val roots = googleDirs(env.home) + env.applicationsDirs + listOfNotNull(env.home.resolve(".gradle/daemon"))
+        val gradle = env.home.resolve(".gradle")
+        val roots = googleDirs(env.home) + env.applicationsDirs +
+            listOf(gradle.resolve("daemon"), gradle.resolve("caches"), gradle.resolve("wrapper/dists"), avdRoot(env.home))
         val inRoot = roots.any { p.startsWith(it) && p != it }
+        // Project build output: only folders named "build" inside the open project.
+        val build = p.name == "build" && env.projectDir?.let { p.startsWith(it) && p != it } == true
         // Crash files may sit in the home or project folder: allow those by name only.
         val crash = crashFile.matches(p.name) && (p.parent == env.home || env.projectDir?.let { p.startsWith(it) } == true)
-        return inRoot || crash
+        return inRoot || crash || build
     }
 
     private fun deleteTree(root: Path): Boolean = try {

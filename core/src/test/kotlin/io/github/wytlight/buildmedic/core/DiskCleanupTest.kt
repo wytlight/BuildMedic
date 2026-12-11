@@ -3,6 +3,9 @@ package io.github.wytlight.buildmedic.core
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
+import java.time.Duration
+import java.time.Instant
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.writeText
@@ -76,6 +79,48 @@ class DiskCleanupTest {
         file(home.resolve(".gradle/daemon/8.13/daemon-222.out.log")) // pid 222 is running
         val logs = scan().single { it.category == "Old daemon logs" }
         assertEquals("Logs of 1 stopped daemon" to listOf("daemon-111.out.log"), logs.title to logs.paths.map { it.fileName.toString() })
+    }
+
+    @Test fun `Gradle versions not used for two weeks are ticked, the project's own never`() {
+        file(project.resolve("gradle/wrapper/gradle-wrapper.properties"), "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.13-bin.zip")
+        file(home.resolve(".gradle/caches/8.13/f"))
+        val old = listOf(file(home.resolve(".gradle/caches/9.7.1/f")), file(home.resolve(".gradle/wrapper/dists/gradle-9.7.1-bin/abc/f")))
+        val longAgo = FileTime.from(Instant.now().minus(Duration.ofDays(40)))
+        old.forEach { f -> generateSequence(f) { it.parent }.takeWhile { it != home.resolve(".gradle") }.forEach { Files.setLastModifiedTime(it, longAgo) } }
+        file(home.resolve(".gradle/caches/modules-2/f"))
+        file(home.resolve(".gradle/caches/journal-1/f")) // a lock file Gradle needs: never offered
+        val items = scan().filter { it.category.contains("Gradle") }.associateBy { it.title }
+        assertEquals(setOf("Gradle 8.13", "Gradle 9.7.1", "Downloaded libraries"), items.keys)
+        assertEquals(mapOf("Gradle 8.13" to false, "Gradle 9.7.1" to true, "Downloaded libraries" to false), items.mapValues { it.value.recommended })
+        assertEquals(2, items.getValue("Gradle 9.7.1").paths.size) // its cache and its download
+        assertTrue(items.values.all { it.stopsDaemons })
+    }
+
+    @Test fun `leftover module folders from another branch are ticked, this project's build output isn't`() {
+        file(project.resolve("settings.gradle.kts"), "")
+        file(project.resolve("app/build.gradle.kts"), "")
+        file(project.resolve("app/build/out"))
+        file(project.resolve("feature-old/build/out")) // its source is on another branch
+        val items = scan().filter { it.category == "Build folders" }.associateBy { it.recommended }
+        assertEquals(listOf(project.resolve("feature-old/build")), items.getValue(true).paths)
+        assertEquals(listOf(project.resolve("app/build")), items.getValue(false).paths)
+        assertTrue(DiskCleanup.isSafe(project.resolve("app/build"), env))
+        assertFalse(DiskCleanup.isSafe(project.resolve("app"), env))
+    }
+
+    @Test fun `emulators go to the Trash unticked, running ones are never offered`() {
+        val avd = home.resolve(".android/avd")
+        // Device Manager's name for an emulator comes from its .ini, which may point at a differently named folder.
+        file(avd.resolve("api36_phone.ini"), "path=${avd.resolve("medium_phone.avd")}\npath.rel=avd/medium_phone.avd")
+        file(avd.resolve("medium_phone.avd/config.ini"), "avd.ini.displayname=Medium Phone")
+        file(avd.resolve("running.ini"), "path.rel=avd/running.avd")
+        file(avd.resolve("running.avd/userdata.img"))
+        file(avd.resolve("medium_phone-backup/userdata.img"))
+        val running = Daemons.runningAvds("/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -netdelay none -avd running -qt-hide-window")
+        val items = DiskCleanup.scan(env.copy(runningAvds = running)).filter { it.category == "Emulators" }
+        assertEquals(setOf("Medium Phone", "medium_phone-backup (not in Device Manager)"), items.map { it.title }.toSet())
+        assertTrue(items.all { it.disposal == Disposal.TRASH && !it.recommended })
+        assertEquals(listOf(avd.resolve("medium_phone.avd"), avd.resolve("api36_phone.ini")), items.single { it.title == "Medium Phone" }.paths)
     }
 
     @Test fun `clean deletes rebuildable items, trashes the rest, and reports space`() {

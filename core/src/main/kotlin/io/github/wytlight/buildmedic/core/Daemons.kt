@@ -25,6 +25,12 @@ object Daemons {
     }
 
     /** Memory the running Android emulators use right now, in MB. */
+    /** Names of running emulators, from `qemu-system-* ... -avd <name>`. */
+    fun runningAvds(): Set<String> = runningAvds(run("ps", "-x", "-ww", "-o", "command="))
+
+    fun runningAvds(psOutput: String): Set<String> = psOutput.lines().filter { "qemu-system" in it }
+        .mapNotNull { Regex("-avd (\\S+)").find(it)?.groupValues?.get(1) }.toSet()
+
     fun emulatorsMb(): Long = emulatorsMb(run("ps", "-x", "-o", "rss=,command="))
 
     fun emulatorsMb(psOutput: String): Long = psOutput.lines()

@@ -120,6 +120,10 @@ Kotlin daemon copies Gradle's jvmargs when `kotlin.daemon.jvmargs` is unset. Adv
 
 - Delete or Trash depends on what it is: rebuildable things (caches, logs, heap dumps) are deleted for good; user data (old Studio settings, old Studio apps, emulators) goes to the Trash, and we say space only frees once it's emptied.
 - Logs of running daemons aren't offered: the daemon holds the file open, so deleting it frees nothing.
+- Ticked by default only when it's safe and cheap: Gradle versions unused for 14 days (never the open project's), leftover module folders that hold only build output. Shared downloads, project build output and emulators are never pre-ticked.
+- Anything in Gradle's own folders stops the Gradle and Kotlin daemons first, and nothing is removed while a build is running.
+- Emulators go to the Trash. Running ones aren't offered. Folders Device Manager doesn't list are shown as "not in Device Manager" (a manual 11 GB backup on the dev Mac).
+- Entries under 1 MB are hidden.
 
 ## Seen for real (step 5a)
 
