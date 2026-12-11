@@ -14,9 +14,15 @@
 
     <extensions defaultExtensionNs="com.intellij">
         <notificationGroup id="BuildMedic" displayType="STICKY_BALLOON"/>
+        <!-- Separate group so it can be muted in Settings | Appearance & Behavior | Notifications. -->
+        <notificationGroup id="BuildMedic branch switch" displayType="BALLOON"/>
     </extensions>
     <extensions defaultExtensionNs="org.jetbrains.plugins.gradle">
         <!-- order="first": JetBrains' own out-of-memory checker would otherwise answer before us. -->
         <issueChecker implementation="io.github.wytlight.buildmedic.MedicIssueChecker" order="first"/>
     </extensions>
+    <projectListeners>
+        <listener class="io.github.wytlight.buildmedic.BranchSwitchListener"
+                  topic="com.intellij.openapi.vcs.BranchChangeListener"/>
+    </projectListeners>
 </idea-plugin>

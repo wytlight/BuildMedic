@@ -75,6 +75,13 @@ Decision for step 2: **B is the main hook.** It covers both cases and its result
 
 Note: when sync fails, Studio can't run a build at all ("Unable to find Gradle tasks to build: []"), so a sync failure is the one the user sees first.
 
+## Step 3 decisions (2026-12-11)
+
+- After "Stop daemons": a "Build again" / "Sync again" button, never an automatic retry (a slow build that fails the same way wastes minutes).
+- Busy daemons: if any daemon uses CPU in a 1-second sample (`ps` time column; Java's ProcessHandle can't see other processes' CPU on macOS), ask first: Stop all / Only the idle ones / Cancel. A stuck out-of-memory daemon can look busy too, so "Never stop busy ones" was rejected.
+- Never stop an ancestor of the IDE process (runIde's Gradle daemon is one while developing).
+- Branch switch: pop-up with the memory held; "Always do this" turns on auto-stop, with Undo. Muting: Studio's notification settings, group "BuildMedic branch switch". Studio passes "HEAD" as the branch name for a new-branch checkout, so the pop-up doesn't show it.
+
 ## Seen for real so far (step 1)
 
 - Kotlin daemon "Not enough memory" → fallback to in-process compile → Gradle daemon `Java heap space`. Our own plugin build at the 512 MB default. One failure, two causes: the explainer must report the chain, not just the last line.
@@ -101,5 +108,4 @@ Note: when sync fails, Studio can't run a build at all ("Unable to find Gradle t
 
 ## Decisions still to come (asked when we reach them)
 
-- Step 3: retry the build automatically after the fix, or only offer a button?
 - Step 5: delete for good, or move to Trash (Trash doesn't free space until emptied)?

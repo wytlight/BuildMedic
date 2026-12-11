@@ -9,8 +9,8 @@ import com.intellij.notification.NotificationType
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
-import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.pom.Navigatable
+import io.github.wytlight.buildmedic.core.Cause
 import io.github.wytlight.buildmedic.core.Diagnosis
 import io.github.wytlight.buildmedic.core.Explainer
 import io.github.wytlight.buildmedic.core.GradleProperties
@@ -34,12 +34,15 @@ class MedicIssueChecker : GradleIssueChecker {
         LOG.info("BuildMedic: ${diagnoses.map { it.cause }} for failure chain:\n${text.take(4000)}")
         if (diagnoses.isEmpty()) return null
         val projectDir = Path.of(issueData.projectPath)
-        notify(diagnoses, projectDir)
+        // Studio syncs run a "phased build action"; builds say "Could not execute build".
+        val retry = if (text.lineSequence().first().contains("phased", ignoreCase = true)) Retry.SYNC else Retry.BUILD
+        notify(diagnoses, projectDir, retry)
         return MedicIssue(diagnoses, projectDir)
     }
 
-    /** The Build window entry is easy to miss (Studio selects its own raw error first), so also pop up the fix. */
-    private fun notify(diagnoses: List<Diagnosis>, projectDir: Path) {
+    /** The Build window entry is easy to miss (Studio selects its own raw error first), so also pop up the fix.
+     * At most two buttons: a third gets hidden under "More". */
+    private fun notify(diagnoses: List<Diagnosis>, projectDir: Path, retry: Retry) {
         val project = ProjectManager.getInstance().openProjects.firstOrNull { it.basePath?.let(Path::of) == projectDir }
         val first = diagnoses.first()
         val also = diagnoses.drop(1).joinToString("") { "<br>Also: ${it.title}." }
@@ -52,9 +55,10 @@ class MedicIssueChecker : GradleIssueChecker {
                     OpenFileQuickFix.showFile(project, file, key)
                 })
             }
-            notification.addAction(NotificationAction.createSimple("Show details") {
-                ToolWindowManager.getInstance(project).getToolWindow("Build")?.activate(null) // Studio's Build window id
-            })
+            // Every cause but a full disk is fixed, or finished off, by fresh daemons.
+            if (diagnoses.any { it.cause != Cause.DISK_FULL }) {
+                notification.addAction(NotificationAction.createSimple("Stop daemons") { stopDaemons(project, retry) })
+            }
         }
         notification.notify(project)
     }

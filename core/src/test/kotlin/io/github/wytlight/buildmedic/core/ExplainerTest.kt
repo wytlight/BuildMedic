@@ -23,6 +23,9 @@ class ExplainerTest {
     @Test fun `lock held by a daemon left over from an out-of-memory sync`() =
         assertEquals(listOf(LOCK), causes(fixture("lock-timeout-journal")))
 
+    @Test fun `daemon killed during a Studio sync`() =
+        assertEquals(listOf(DAEMON_DISAPPEARED), causes(fixture("daemon-disappeared-studio-sync")))
+
     // Message text as Gradle, the JVM and macOS print it; not yet captured from a real build.
 
     @Test fun metaspace() = assertEquals(listOf(METASPACE), causes("java.lang.OutOfMemoryError: Metaspace"))
