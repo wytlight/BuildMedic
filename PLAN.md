@@ -116,6 +116,12 @@ Kotlin daemon copies Gradle's jvmargs when `kotlin.daemon.jvmargs` is unset. Adv
 | Second daemon | Terminal build with a different `JAVA_HOME` from Studio's |
 | System out of RAM | Hard to force safely; rely on captured logs + teammates |
 
-## Decisions still to come (asked when we reach them)
+## Step 5 decisions
 
-- Step 5: delete for good, or move to Trash (Trash doesn't free space until emptied)?
+- Delete or Trash depends on what it is: rebuildable things (caches, logs, heap dumps) are deleted for good; user data (old Studio settings, old Studio apps, emulators) goes to the Trash, and we say space only frees once it's emptied.
+- Logs of running daemons aren't offered: the daemon holds the file open, so deleting it frees nothing.
+
+## Seen for real (step 5a)
+
+- A binary `Info.plist` in /Applications broke a strict UTF-8 read and the scan hung silently. Metadata files are now read as raw bytes, and scan errors show in the Disk tab.
+- First real clean-up on the dev Mac: freed 1.8 GB (AndroidStudio2026.1.3 caches and logs, 34 stopped daemon logs) and moved 3 MB of old settings to the Trash.

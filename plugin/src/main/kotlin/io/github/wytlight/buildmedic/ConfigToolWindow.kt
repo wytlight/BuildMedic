@@ -44,6 +44,7 @@ class BuildMedicToolWindowFactory : ToolWindowFactory, DumbAware {
             }
         }
         toolWindow.contentManager.addContent(ContentFactory.getInstance().createContent(JBScrollPane(pane), "Memory settings", false))
+        toolWindow.contentManager.addContent(ContentFactory.getInstance().createContent(DiskTab(project).component, "Disk", false))
         if (projectDir == null) {
             pane.text = "Open a Gradle project to see its memory settings."
             return
