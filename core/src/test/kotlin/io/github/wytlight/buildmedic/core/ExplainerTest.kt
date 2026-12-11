@@ -1,6 +1,8 @@
 package io.github.wytlight.buildmedic.core
 
 import io.github.wytlight.buildmedic.core.Cause.*
+import java.nio.file.Files
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -59,6 +61,37 @@ class ExplainerTest {
         assertTrue("64 MB" in d.explanation, d.explanation)
         assertTrue("2 GB" in d.fix, d.fix)
         assertEquals("org.gradle.jvmargs", d.settingKey)
+    }
+
+    @Test fun `pop-up names the same limits as the Memory settings tab`() {
+        val limits = ConfigAdvisor.suggest(32768, 2048, 0)
+        val gradle = Explainer.explain("java.lang.OutOfMemoryError: Java heap space", listOf("-Xmx1g"), limits).single()
+        assertTrue("to 13 GB" in gradle.fix, gradle.fix)
+        val kotlin = Explainer.explain(fixture("kotlin-daemon-oom-no-fallback"), limits = limits).single()
+        assertTrue("-Xmx6g" in kotlin.fix, kotlin.fix)
+        // Never "raise" to a lower number.
+        val high = Explainer.explain("java.lang.OutOfMemoryError: Java heap space", listOf("-Xmx16g"), limits).single()
+        assertTrue("already as high" in high.fix && "to 13 GB" !in high.fix, high.fix)
+    }
+
+    @Test fun `vanished daemon that left a memory dump ran out of its own memory`() {
+        val text = fixture("daemon-disappeared-studio-sync")
+        val d = Explainer.explain(text, listOf("-Xmx512m"), heapDump = "java_pid123.hprof").single()
+        assertEquals(GRADLE_HEAP, d.cause)
+        assertTrue("java_pid123.hprof" in d.explanation, d.explanation)
+        assertEquals(emptyList(), Explainer.explain("e: Unresolved reference 'foo'.", heapDump = "java_pid123.hprof"))
+    }
+
+    @Test fun `only a fresh dump from a Gradle daemon counts`() {
+        val project = Files.createTempDirectory("project")
+        val home = Files.createTempDirectory("gradle-home")
+        val logs = Files.createDirectories(home.resolve("daemon/8.13"))
+        Files.createFile(project.resolve("java_pid7.hprof")) // no Gradle log with this id: some other Java process
+        assertEquals(null, HeapDumps.recentGradleDump(project, home))
+        Files.createFile(logs.resolve("daemon-123.out.log"))
+        Files.createFile(project.resolve("java_pid123.hprof"))
+        assertEquals("java_pid123.hprof", HeapDumps.recentGradleDump(project, home))
+        assertEquals(null, HeapDumps.recentGradleDump(project, home, Instant.now().plusSeconds(3600)))
     }
 
     @Test fun `xmx parsing`() {

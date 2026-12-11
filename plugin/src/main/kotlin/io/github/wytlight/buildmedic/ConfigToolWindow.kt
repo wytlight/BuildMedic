@@ -43,7 +43,9 @@ class BuildMedicToolWindowFactory : ToolWindowFactory, DumbAware {
             return
         }
         val memory = MemoryTab(project)
-        toolWindow.contentManager.addContent(factory.createContent(memory.component, "Memory settings", false))
+        toolWindow.contentManager.addContent(factory.createContent(memory.component, "Memory settings", false).apply {
+            preferredFocusableComponent = memory.focusTarget // without focus, Studio never shows the panel's button as selected
+        })
         toolWindow.contentManager.addContent(factory.createContent(DiskTab(project).component, "Disk", false))
         memory.refresh()
         // Refresh by itself when any gradle.properties is saved (project's or personal), so it never shows stale values.
@@ -55,11 +57,24 @@ class BuildMedicToolWindowFactory : ToolWindowFactory, DumbAware {
     }
 }
 
+/** What this Mac has and what's already taken, in MB. The tab and the failure pop-up both size limits from this. */
+internal class MacMemory(val ramMb: Long, val studioMb: Long, val emulatorsMb: Long) {
+    companion object {
+        private const val MB = 1024L * 1024
+        fun now() = MacMemory(
+            (ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean).totalMemorySize / MB,
+            Runtime.getRuntime().maxMemory() / MB,
+            Daemons.emulatorsMb(),
+        )
+    }
+}
+
 /** Effective memory settings, what they add up to, and which file to change. Short at first; details fold out. */
 private class MemoryTab(private val project: Project) {
     private val content = Ui.WidthTracking().apply { border = JBUI.Borders.empty(12, 14, 16, 14) }
     private val scroll = JBScrollPane(content).apply { border = null }
     val component: JComponent = scroll
+    val focusTarget: JComponent = content.apply { isFocusable = true }
     private val projectDir = project.basePath?.let(Path::of)
     private val open = mutableSetOf<String>() // folded parts the user opened, kept across refreshes
 
@@ -68,9 +83,7 @@ private class MemoryTab(private val project: Project) {
     fun refresh() {
         val dir = projectDir ?: return show { add(Ui.text("Open a Gradle project to see its memory settings.", muted = true)) }
         ApplicationManager.getApplication().executeOnPooledThread {
-            val ramMb = (ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean).totalMemorySize / MB
-            val studioMb = Runtime.getRuntime().maxMemory() / MB
-            val advice = ConfigAdvisor.advise(ConfigAdvisor.settings(dir), ramMb, studioMb, Daemons.emulatorsMb())
+            val advice = MacMemory.now().run { ConfigAdvisor.advise(ConfigAdvisor.settings(dir), ramMb, studioMb, emulatorsMb) }
             ApplicationManager.getApplication().invokeLater { show { render(advice, dir) } }
         }
     }
@@ -215,7 +228,6 @@ private class MemoryTab(private val project: Project) {
     private fun section(title: String) = Ui.heading(title).apply { border = JBUI.Borders.emptyTop(10) }
 
     private companion object {
-        const val MB = 1024L * 1024
         val SUGGESTION: Color = JBColor(Color(0x4C8C5A), Color(0x5FA36E))
         val SETTLED: Color = JBColor(Color(0x9E9E9E), Color(0x6E6E6E))
         // Gradle, Metaspace, Kotlin, Studio, emulators, macOS and other apps: told apart by hue and lightness.

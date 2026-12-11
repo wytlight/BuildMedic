@@ -8,7 +8,7 @@ plugins {
     id("org.jetbrains.intellij.platform")
 }
 
-version = "0.1.0"
+version = "0.1.1"
 
 repositories {
     mavenCentral()
@@ -47,12 +47,10 @@ intellijPlatform {
             untilBuild = provider { null }
         }
         changeNotes = """
-            <p>First release.</p>
             <ul>
-              <li>Explains out-of-memory, vanished-daemon, full-disk and lock failures, with a one-click fix.</li>
-              <li>Memory settings tab: effective limits, where they come from, suggestions for this Mac.</li>
-              <li>Disk tab: safe cleanup of old Studio versions, Gradle caches, build folders, emulators and logs.</li>
-              <li>Cleanup reminder after Studio updates and every 4 weeks.</li>
+              <li>The failure pop-up and the Memory settings tab now suggest the same limits.</li>
+              <li>When Gradle hangs and vanishes after hitting its own memory limit, BuildMedic now says so instead of blaming the Mac's memory.</li>
+              <li>BuildMedic has its own icon on the tool window bar, and the button is highlighted while you use the panel.</li>
             </ul>
         """.trimIndent()
     }

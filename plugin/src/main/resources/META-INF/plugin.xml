@@ -26,6 +26,7 @@
         <notificationGroup id="BuildMedic cleanup reminder" displayType="BALLOON"/>
         <postStartupActivity implementation="io.github.wytlight.buildmedic.CleanupReminder"/>
         <toolWindow id="BuildMedic" anchor="right" secondary="false"
+                    icon="/icons/toolWindow.svg"
                     factoryClass="io.github.wytlight.buildmedic.BuildMedicToolWindowFactory"/>
     </extensions>
     <extensions defaultExtensionNs="org.jetbrains.plugins.gradle">

@@ -147,6 +147,23 @@ Generated with `tools/bigproject.py` (our own stand-in for the archived Android 
 - UI fixes from the test: the failure pop-up closes once "Stop daemons" is pressed (the result pop-up takes over); the Disk tab wraps all its text at any panel width (a form layout and a plain label both stopped the tab from narrowing).
 - Still to do: teammates on the real project.
 
+## Step 8: publish (2026-12-12)
+
+- **Personal file first.** Memory fixes point at `~/.gradle/gradle.properties` (this Mac only). Gradle reads it over the project's file, and its `org.gradle.jvmargs` replaces the project's whole line (nothing merges), so suggested lines carry over the project's other options. The project's file only gets a team minimum (`-Xmx2g -Dfile.encoding=UTF-8`) when it sets nothing.
+- **Secrets.** Opening the personal file asks first (it often holds publishing passwords and signing keys); "Copy line" is the main action.
+- **macOS only, checked at runtime.** Studio has no `com.intellij.modules.os.mac` module to depend on (the verifier can't resolve it), so on other systems the tool window says "macOS only" and the hooks do nothing.
+- **Verifier:** Compatible with AI-261.26222.65, 16 uses of experimental API (BuildIssueChecker and friends). A Studio update could change those.
+- **Icon:** curly braces around a first-aid cross in Android green (#3DDC84) and navy (#073042). No robot: Google's brand rules keep it out of other logos.
+- **Released:** source public at github.com/wytlight/BuildMedic (commits use the GitHub noreply address); 0.1.0 uploaded to the JetBrains Marketplace, waiting for JetBrains' review (up to 2 business days).
+
+## 0.1.1 (in progress)
+
+- **Seen for real:** 300 modules at the default 512 MB, the Gradle daemon wrote a heap dump into the project folder, then sat at 700% CPU for 10 minutes without failing. Killed, it only reports "daemon disappeared", which 0.1.0 blamed on the Mac's memory. Now a fresh `java_pid<id>.hprof` whose id matches a Gradle daemon log means "Gradle out of memory". BuildMedic still can't speak up while Gradle hangs, only once the build ends.
+- **Dumps are only written** with `-XX:+HeapDumpOnOutOfMemoryError`: on by default, lost once `org.gradle.jvmargs` is set without it. Those builds still get the old message.
+- **One source for limits:** the pop-up and the Memory settings tab both use `ConfigAdvisor.suggest`.
+- **Tool window button:** Studio colours it blue only when something in the panel has focus, so the Memory settings tab is now focusable. Icon is 16x16 plus `@20x20`, light and dark; no icon mapping needed. Colours must sit on each `<path>`, not on `<svg>`: Studio only turns those white on the blue button.
+- **Dependable out-of-memory for testing:** `ByteArray(1_500_000_000)` in testbed's build script with the 1 GB limit. Very low `-Xmx` values tend to hang in Studio instead of failing.
+
 ## Seen for real (step 5a)
 
 - A binary `Info.plist` in /Applications broke a strict UTF-8 read and the scan hung silently. Metadata files are now read as raw bytes, and scan errors show in the Disk tab.

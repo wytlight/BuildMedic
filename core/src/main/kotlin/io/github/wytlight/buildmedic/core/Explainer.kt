@@ -17,22 +17,29 @@ data class Diagnosis(
 /** Turns failure text (build output, exception messages, daemon logs) into plain-words diagnoses, most direct cause first. */
 object Explainer {
 
-    fun explain(text: String, gradleJvmArgs: List<String> = emptyList()): List<Diagnosis> {
+    /**
+     * [limits] are the ones the Memory settings tab suggests for this Mac, so both places name the same number.
+     * [heapDump] is the memory dump a Gradle daemon left behind, see [HeapDumps].
+     */
+    fun explain(text: String, gradleJvmArgs: List<String> = emptyList(), limits: Suggestion? = null, heapDump: String? = null): List<Diagnosis> {
         fun has(vararg phrases: String) = phrases.any { text.contains(it, ignoreCase = true) }
         val out = mutableListOf<Diagnosis>()
 
         val kotlinMemory = has("kotlin.daemon.jvmargs=-Xmx", "Failed to compile with Kotlin daemon : Not enough memory")
-        if (kotlinMemory) out += kotlinDaemonMemory()
+        if (kotlinMemory) out += kotlinDaemonMemory(limits)
 
         val heapSpace = has("OutOfMemoryError: Java heap space", "What went wrong:\nJava heap space",
             "Out of memory. Java heap space", "GC overhead limit exceeded",
             "garbage collector is thrashing") // Gradle stops its own daemon before the real out-of-memory error
         // Gradle's own heap: it says so, or nothing points at the Kotlin daemon instead.
         val gradleHeap = has("org.gradle.jvmargs=-Xmx", "running out of JVM heap space") || (heapSpace && !kotlinMemory)
-        if (gradleHeap) out += gradleHeap(xmx(gradleJvmArgs))
+        val disappeared = has("daemon disappeared unexpectedly", "daemon has disappeared")
+        // A daemon that hit its own limit can hang and then vanish without ever reporting it: the dump gives it away.
+        val dump = heapDump?.takeIf { disappeared }
+        if (gradleHeap || dump != null) out += gradleHeap(xmx(gradleJvmArgs), limits, dump)
 
         if (has("OutOfMemoryError: Metaspace")) out += metaspace(flag(gradleJvmArgs, "-XX:MaxMetaspaceSize="))
-        if (has("daemon disappeared unexpectedly", "daemon has disappeared")) out += daemonDisappeared()
+        if (disappeared && dump == null) out += daemonDisappeared()
         if (!kotlinMemory && has("Could not connect to Kotlin compile daemon", "Could not connect to kotlin daemon",
                 "Failed connecting to the daemon", "Daemon compilation failed")) out += kotlinDaemonCrash()
         if (has("No space left on device")) out += diskFull()
@@ -41,26 +48,37 @@ object Explainer {
         return out
     }
 
-    private fun kotlinDaemonMemory() = Diagnosis(
+    private fun kotlinDaemonMemory(limits: Suggestion?) = Diagnosis(
         Cause.KOTLIN_DAEMON_MEMORY,
         "Kotlin compiler out of memory",
         "Kotlin code is compiled in a separate process, the Kotlin daemon. Its memory limit comes from " +
             "kotlin.daemon.jvmargs, or from Gradle's own limit (org.gradle.jvmargs) when that isn't set, and it was too small.",
-        "Set kotlin.daemon.jvmargs=-Xmx2g (or higher on big projects) in your own gradle.properties, then stop the old daemons " +
+        "Set kotlin.daemon.jvmargs=" + (limits?.let { "-Xmx${it.kotlinXmxMb / 1024}g (sized for this Mac; if yours is already higher, close heavy apps instead)" } ?: "-Xmx2g (or higher on big projects)") +
+            " in your own gradle.properties, then stop the old daemons " +
             "so the new limit takes effect.",
         "kotlin.daemon.jvmargs",
     )
 
-    private fun gradleHeap(xmxMb: Long?) = Diagnosis(
+    private fun gradleHeap(xmxMb: Long?, limits: Suggestion?, dump: String?) = Diagnosis(
         Cause.GRADLE_HEAP,
         "Gradle out of memory",
         "The Gradle daemon, the background process that runs your build, used up all the memory it is allowed" +
-            (xmxMb?.let { " (${mb(it)})" } ?: "") + ".",
-        "Raise -Xmx in org.gradle.jvmargs in your own gradle.properties" +
-            (xmxMb?.let { ", for example to ${mb(maxOf(it * 2, 2048))}" } ?: "") +
+            (xmxMb?.let { " (${mb(it)})" } ?: "") + "." +
+            (dump?.let { " It left a memory dump in the project folder, $it, which is safe to delete." } ?: ""),
+        raiseGradle(xmxMb, limits) +
             ", then stop the old daemons. A running daemon can't be given more memory, only stopped, and the next build will be a bit slower while it warms up.",
         "org.gradle.jvmargs",
     )
+
+    private fun raiseGradle(xmxMb: Long?, limits: Suggestion?): String {
+        val raise = "Raise -Xmx in org.gradle.jvmargs in your own gradle.properties"
+        return when {
+            limits == null -> raise + (xmxMb?.let { ", for example to ${mb(maxOf(it * 2, 2048))}" } ?: "")
+            xmxMb == null || xmxMb < limits.gradleXmxMb -> "$raise to ${mb(limits.gradleXmxMb)}, which fits this Mac"
+            else -> "Your limit is already as high as fits this Mac (${mb(limits.gradleXmxMb)}). Close the emulator and other heavy apps, " +
+                "raise -Xmx in org.gradle.jvmargs a little further"
+        }
+    }
 
     private fun metaspace(current: String?) = Diagnosis(
         Cause.METASPACE,

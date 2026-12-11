@@ -9,3 +9,4 @@ local.properties
 *.hprof
 hs_err_pid*.log
 bigproject/
+bin/

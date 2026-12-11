@@ -12,9 +12,11 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.pom.Navigatable
 import io.github.wytlight.buildmedic.core.Cause
+import io.github.wytlight.buildmedic.core.ConfigAdvisor
 import io.github.wytlight.buildmedic.core.Diagnosis
 import io.github.wytlight.buildmedic.core.Explainer
 import io.github.wytlight.buildmedic.core.GradleProperties
+import io.github.wytlight.buildmedic.core.HeapDumps
 import org.jetbrains.plugins.gradle.issue.GradleIssueChecker
 import org.jetbrains.plugins.gradle.issue.GradleIssueData
 import com.intellij.openapi.actionSystem.DataContext
@@ -36,10 +38,11 @@ class MedicIssueChecker : GradleIssueChecker {
         // toString() keeps the original exception class (e.g. java.lang.OutOfMemoryError) across Gradle's wrappers.
         val text = generateSequence(issueData.error) { it.cause }.take(30).joinToString("\n") { it.toString() }
         val jvmArgs = issueData.buildEnvironment?.java?.jvmArguments.orEmpty()
-        val diagnoses = Explainer.explain(text, jvmArgs)
+        val projectDir = Path.of(issueData.projectPath)
+        val limits = if (SystemInfo.isMac) MacMemory.now().run { ConfigAdvisor.suggest(ramMb, studioMb, emulatorsMb) } else null
+        val diagnoses = Explainer.explain(text, jvmArgs, limits, HeapDumps.recentGradleDump(projectDir))
         LOG.info("BuildMedic: ${diagnoses.map { it.cause }} for failure chain:\n${text.take(4000)}")
         if (diagnoses.isEmpty()) return null
-        val projectDir = Path.of(issueData.projectPath)
         // Studio syncs run a "phased build action"; builds say "Could not execute build".
         val retry = if (text.lineSequence().first().contains("phased", ignoreCase = true)) Retry.SYNC else Retry.BUILD
         notify(diagnoses, projectDir, retry)
