@@ -16,6 +16,8 @@
         <notificationGroup id="BuildMedic" displayType="STICKY_BALLOON"/>
         <!-- Separate group so it can be muted in Settings | Appearance & Behavior | Notifications. -->
         <notificationGroup id="BuildMedic branch switch" displayType="BALLOON"/>
+        <toolWindow id="BuildMedic" anchor="right" secondary="false"
+                    factoryClass="io.github.wytlight.buildmedic.BuildMedicToolWindowFactory"/>
     </extensions>
     <extensions defaultExtensionNs="org.jetbrains.plugins.gradle">
         <!-- order="first": JetBrains' own out-of-memory checker would otherwise answer before us. -->

@@ -82,6 +82,16 @@ Note: when sync fails, Studio can't run a build at all ("Unable to find Gradle t
 - Never stop an ancestor of the IDE process (runIde's Gradle daemon is one while developing).
 - Branch switch: pop-up with the memory held; "Always do this" turns on auto-stop, with Undo. Muting: Studio's notification settings, group "BuildMedic branch switch". Studio passes "HEAD" as the branch name for a new-branch checkout, so the pop-up doesn't show it.
 
+## Step 4: measured Gradle defaults (Gradle 8.13 and 9.9.4, 32 GB Mac)
+
+| gradle.properties | Gradle heap | Metaspace |
+|---|---|---|
+| `org.gradle.jvmargs` unset | 512 MB | 384 MB |
+| set without `-Xmx` | Java default, ¼ of RAM (8 GB here) | no limit |
+| `-Xmx…` set | as set | no limit unless set |
+
+Kotlin daemon copies Gradle's jvmargs when `kotlin.daemon.jvmargs` is unset. Advisor flags: total limits over RAM, over 85% of RAM, missing `-Xmx`, Kotlin copying a ≥2 GB Gradle limit, user-level value replacing the project's. Suggestions are fixed shares of free RAM (Gradle ½, Kotlin ¼, Metaspace 1 GB): a starting point, not tuned for 1000+ module projects.
+
 ## Seen for real so far (step 1)
 
 - Kotlin daemon "Not enough memory" → fallback to in-process compile → Gradle daemon `Java heap space`. Our own plugin build at the 512 MB default. One failure, two causes: the explainer must report the chain, not just the last line.

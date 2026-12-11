@@ -24,6 +24,13 @@ object Daemons {
         return parse(out).filter { it.pid !in ancestors }
     }
 
+    /** Memory the running Android emulators use right now, in MB. */
+    fun emulatorsMb(): Long = emulatorsMb(run("ps", "-x", "-o", "rss=,command="))
+
+    fun emulatorsMb(psOutput: String): Long = psOutput.lines()
+        .filter { "qemu-system-" in it }
+        .sumOf { it.trim().substringBefore(' ').toLongOrNull() ?: 0 } / 1024
+
     private fun run(vararg command: String): String {
         val p = ProcessBuilder(*command).start()
         return p.inputStream.bufferedReader().readText().also { p.waitFor(10, TimeUnit.SECONDS) }

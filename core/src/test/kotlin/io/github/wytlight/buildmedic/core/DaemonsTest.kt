@@ -54,4 +54,13 @@ class DaemonsTest {
         assertEquals(3_723_500, Daemons.cpuMillis("1:02:03.50"))
         assertEquals(90_061_000, Daemons.cpuMillis("1-01:01:01.00"))
     }
+
+    @Test fun `emulator memory adds up qemu processes only`() = assertEquals(
+        3072,
+        Daemons.emulatorsMb(
+            "2097152 /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -avd Pixel_9\n" +
+                "1048576 /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -avd api28_phone\n" +
+                " 512000 /Applications/Safari.app/Contents/MacOS/Safari\n",
+        ),
+    )
 }
