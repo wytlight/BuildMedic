@@ -43,8 +43,9 @@ Later features slot in without restructuring: Xcode cleanup = more categories in
 - **Stopping daemons.** `./gradlew --stop` only stops daemons of that Gradle version; others get SIGTERM. Kotlin daemon: SIGTERM. UI must say: a running daemon's heap can't be shrunk, only stopped, and the next build will be slower (cold JIT).
 - **JDK match.** Run `jcmd`/`jstat` from the daemon's own JDK: take the java binary path from the process command line, use the sibling tool.
 - **Effective config.** Precedence: command line → `~/.gradle/gradle.properties` → project `gradle.properties` → Gradle install. Show the winner per key. `org.gradle.jvmargs` is one string, so the user-level value replaces the project's entirely. If `kotlin.daemon.jvmargs` is unset, the Kotlin daemon inherits Gradle's jvmargs: a common hidden doubling.
+- **Secrets.** `~/.gradle/gradle.properties` often holds publishing passwords and signing keys. Read only the keys we need (`org.gradle.*`, `kotlin.daemon.*`, `kotlin.*`, `android.*`); never display, log or store any other value.
 - **Memory budget.** Gradle -Xmx + metaspace + Kotlin -Xmx + Studio -Xmx (`studio.vmoptions`) + running emulators (AVD `hw.ramSize`) + ~4 GB for macOS, vs total RAM. Suggest heaps scaled to RAM.
-- **Disk categories.** `~/.gradle/caches` (per Gradle version; note Gradle auto-cleans unused entries after 30 days), `~/.gradle/wrapper/dists`, old daemon logs, module `build/` folders (flag dirs holding only `build/`: leftover from a branch where the module existed), AVDs (size, last used; wipe or delete), old Studio folders in `~/Library/{Application Support,Caches,Logs}/Google/AndroidStudio*`, old Studio apps in `/Applications` and `~/Applications`. Always show size and "what this costs you" (e.g. next build re-downloads) before confirming.
+- **Disk categories.** `~/.gradle/caches` (per Gradle version; note Gradle auto-cleans unused entries after 30 days), `~/.gradle/wrapper/dists`, old daemon logs, module `build/` folders (flag dirs holding only `build/`: leftover from a branch where the module existed), AVDs (size, last used; wipe or delete), old Studio folders in `~/Library/{Application Support,Caches,Logs}/Google/AndroidStudio*`, old Studio apps in `/Applications` and `~/Applications`, stray heap dumps (`java_pid*.hprof`) and crash files (`hs_err_pid*.log`) in project folders: Gradle daemons write a heap dump on every out-of-memory crash (step 1 left 2.8 GB from four failures). Always show size and "what this costs you" (e.g. next build re-downloads) before confirming.
 - **Branch switch.** Listen to Git branch changes. Default: a notification offering to stop daemons; auto-stop is an opt-in setting.
 - **Reminders.** Store last-cleanup date and last-seen Studio build; nudge after N weeks or a Studio update.
 
@@ -61,6 +62,27 @@ Each step ends with something you can try in Studio. Nothing is committed withou
 6. **Cleanup reminder.**
 7. **Big-project test.** Android Studio Poet project with hundreds of modules, then teammates on the real project.
 8. **Publish** to the JetBrains Marketplace (changelog and your go-ahead first).
+
+## Step 1 result: which hooks fire (Studio 2026.1.4)
+
+| Hook | Sync failure | Studio build failure (Assemble) | What it gives |
+|---|---|---|---|
+| A. `ExternalSystemTaskNotificationListener` | yes | **no** | full Gradle output text |
+| B. `GradleIssueChecker` (`order="first"`) | yes | yes (called twice, needs dedupe) | the exception; top message is generic, real cause is down the cause chain |
+| C. Studio `GradleBuildListener` | n/a | yes | only "failed" + task names |
+
+Decision for step 2: **B is the main hook.** It covers both cases and its result is shown in the Build window with fix links. Must be `order="first"`, or JetBrains' own out-of-memory checker answers first and ours never runs. Read the cause chain, then the Gradle daemon log (`~/.gradle/daemon/<ver>/daemon-<pid>.out.log`) and Kotlin daemon log for full detail. Drop C. Keep A only if B's information isn't enough for sync. If full build output turns out to be needed, try the platform `BuildViewManager`/`SyncViewManager` progress listeners next.
+
+Note: when sync fails, Studio can't run a build at all ("Unable to find Gradle tasks to build: []"), so a sync failure is the one the user sees first.
+
+## Seen for real so far (step 1)
+
+- Kotlin daemon "Not enough memory" → fallback to in-process compile → Gradle daemon `Java heap space`. Our own plugin build at the 512 MB default. One failure, two causes: the explainer must report the chain, not just the last line.
+- `Cannot lock Build cache ... already locked by this process` on Gradle 9.9.4: fixed by `./gradlew --stop`.
+- Kotlin daemon inherits Gradle's `-Xmx` when `kotlin.daemon.jvmargs` is unset (seen in `ps`).
+- `2 incompatible Daemons could not be reused` printed when jvmargs differed.
+- Every out-of-memory failure left a 650–750 MB `java_pid*.hprof` heap dump in the project folder. The explainer should mention it and offer to delete it.
+- A Gradle client freezes if its stdout pipe closes early: our own scripts must never truncate Gradle output with `head`.
 
 ## How we force failures for testing
 

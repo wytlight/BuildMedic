@@ -6,3 +6,5 @@ build/
 local.properties
 .DS_Store
 .intellijPlatform/
+*.hprof
+hs_err_pid*.log
