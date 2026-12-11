@@ -16,6 +16,8 @@
         <notificationGroup id="BuildMedic" displayType="STICKY_BALLOON"/>
         <!-- Separate group so it can be muted in Settings | Appearance & Behavior | Notifications. -->
         <notificationGroup id="BuildMedic branch switch" displayType="BALLOON"/>
+        <notificationGroup id="BuildMedic cleanup reminder" displayType="BALLOON"/>
+        <postStartupActivity implementation="io.github.wytlight.buildmedic.CleanupReminder"/>
         <toolWindow id="BuildMedic" anchor="right" secondary="false"
                     factoryClass="io.github.wytlight.buildmedic.BuildMedicToolWindowFactory"/>
     </extensions>

@@ -125,6 +125,13 @@ Kotlin daemon copies Gradle's jvmargs when `kotlin.daemon.jvmargs` is unset. Adv
 - Emulators go to the Trash. Running ones aren't offered. Folders Device Manager doesn't list are shown as "not in Device Manager" (a manual 11 GB backup on the dev Mac).
 - Entries under 1 MB are hidden.
 
+## Step 6: cleanup reminder
+
+- On project open, after an Android Studio update or 4 weeks since the last check, BuildMedic scans in the background.
+- A pop-up appears only if at least 1 GB of ticked (safe) items is found. "Review in Disk Tab" opens the results; nothing is removed from the pop-up.
+- Silent on the very first run. One check per period across all open projects. Off switch: "Don't Remind Me" or the tick box in the Disk tab.
+- Tested by faking an older Studio build in the sandbox settings plus a 1.1 GB dummy old-Studio folder, then removing it through the Disk tab.
+
 ## Seen for real (step 5a)
 
 - A binary `Info.plist` in /Applications broke a strict UTF-8 read and the scan hung silently. Metadata files are now read as raw bytes, and scan errors show in the Disk tab.

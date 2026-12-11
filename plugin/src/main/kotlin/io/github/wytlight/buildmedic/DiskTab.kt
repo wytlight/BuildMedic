@@ -1,5 +1,6 @@
 package io.github.wytlight.buildmedic
 
+import com.intellij.ide.util.PropertiesComponent
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
@@ -28,6 +29,14 @@ import javax.swing.JPanel
 
 private val LOG = com.intellij.openapi.diagnostic.Logger.getInstance("BuildMedic")
 
+fun scanEnv(project: Project) = ScanEnv(
+    home = Path.of(System.getProperty("user.home")),
+    projectDir = project.basePath?.let(Path::of),
+    studioApp = Path.of(PathManager.getHomePath()).parent, // ".../Android Studio.app/Contents" -> the app
+    runningPids = Daemons.list().map { it.pid }.toSet(),
+    runningAvds = Daemons.runningAvds(),
+)
+
 /** The "Disk" tab: what can be removed, its size and cost, and nothing goes without confirmation. */
 class DiskTab(private val project: Project) {
     val component = JPanel(BorderLayout())
@@ -42,18 +51,20 @@ class DiskTab(private val project: Project) {
             add(status, BorderLayout.CENTER)
         }
         cleanButton.addActionListener { confirmAndClean() }
+        val props = PropertiesComponent.getInstance()
+        val remind = JBCheckBox("Remind me every 4 weeks and after Android Studio updates", props.getBoolean(REMINDER_ON_KEY, true))
+        remind.addActionListener { props.setValue(REMINDER_ON_KEY, remind.isSelected, true) }
+        val bottom = JPanel(BorderLayout()).apply {
+            add(remind, BorderLayout.NORTH)
+            add(cleanButton, BorderLayout.SOUTH)
+        }
         component.add(top, BorderLayout.NORTH)
         component.add(JBScrollPane(list), BorderLayout.CENTER)
-        component.add(cleanButton, BorderLayout.SOUTH)
+        component.add(bottom, BorderLayout.SOUTH)
+        component.putClientProperty(DiskTab::class.java, this) // lets the reminder show its results here
     }
 
-    private fun env() = ScanEnv(
-        home = Path.of(System.getProperty("user.home")),
-        projectDir = project.basePath?.let(Path::of),
-        studioApp = Path.of(PathManager.getHomePath()).parent, // ".../Android Studio.app/Contents" -> the app
-        runningPids = Daemons.list().map { it.pid }.toSet(),
-        runningAvds = Daemons.runningAvds(),
-    )
+    private fun env() = scanEnv(project)
 
     fun scan() {
         status.text = "Starting…"
@@ -81,7 +92,7 @@ class DiskTab(private val project: Project) {
         }.queue()
     }
 
-    private fun show(found: List<CleanupItem>) {
+    fun show(found: List<CleanupItem>) {
         val items = found.filter { it.sizeKb >= 1024 } // under 1 MB isn't worth a line, and would read "0 MB"
         val date = DateTimeFormatter.ofPattern("d MMM yyyy").withZone(ZoneId.systemDefault())
         val made = mutableListOf<Pair<CleanupItem, JBCheckBox>>()
@@ -106,6 +117,7 @@ class DiskTab(private val project: Project) {
         list.removeAll()
         list.add(content, BorderLayout.NORTH)
         list.revalidate(); list.repaint()
+        ApplicationManager.getApplication().invokeLater { list.scrollRectToVisible(java.awt.Rectangle(0, 0, 1, 1)) } // start at the top
         status.text = if (items.isEmpty()) "Nothing to clean up here."
             else "Found ${gb(items.sumOf { it.sizeKb } / 1024)}. Ticked items are safe to remove; check the rest."
         updateTotal()
