@@ -2,7 +2,13 @@
 
 An Android Studio plugin for big Android projects. When a build fails because of memory, a full disk or a stuck lock, BuildMedic explains why in plain words and offers a one-click fix. It also shows your effective Gradle memory settings and helps you safely free disk space.
 
-Status: early development. See [PLAN.md](PLAN.md).
+macOS only for now. Needs Android Studio 2026.1 or newer.
+
+## Install
+
+In Android Studio, open **Settings → Plugins → Marketplace**, search for **BuildMedic** and click **Install**, or get it from its [Marketplace page](https://plugins.jetbrains.com/plugin/37281-buildmedic). Then open the **BuildMedic** tool window on the right.
+
+How it was built and why: [PLAN.md](PLAN.md).
 
 ## Develop
 
