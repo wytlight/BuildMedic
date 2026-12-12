@@ -164,6 +164,10 @@ Generated with `tools/bigproject.py` (our own stand-in for the archived Android 
 - **Tool window button:** Studio colours it blue only when something in the panel has focus, so the Memory settings tab is now focusable. Icon is 16x16 plus `@20x20`, light and dark; no icon mapping needed. Colours must sit on each `<path>`, not on `<svg>`: Studio only turns those white on the blue button.
 - **Dependable out-of-memory for testing:** `ByteArray(1_500_000_000)` in testbed's build script with the 1 GB limit. Very low `-Xmx` values tend to hang in Studio instead of failing.
 
+- **0.1.0 was sent back by the Marketplace**, so 0.1.1 is the first public version. We verified only against Studio 2026.1, but the open `untilBuild` promises later ones too. `GradleIssueData` became an interface in 2026.2, which breaks plugins compiled against the 2026.1 class. `FailureData` now reads it by method name. It also prefers 2026.2's `getFailure()`, because `getError()` there can turn an `OutOfMemoryError` into a plain `RuntimeException`.
+- **Verify against new releases too:** `verifyPlugin` now includes IntelliJ 2026.2.6; add `-PverifyPreview=<build>` for a preview. On 263.9005.22 our local run also reports `BranchChangeListener` as unresolved. The Marketplace's own run didn't, and it loads fine in the real 2026.3, so it's treated as a false alarm.
+- **Run for real** with a forced out-of-memory sync: Studio 2026.1.4, IntelliJ 2026.2.6 and the 2026.3.2 preview.
+
 ## Seen for real (step 5a)
 
 - A binary `Info.plist` in /Applications broke a strict UTF-8 read and the scan hung silently. Metadata files are now read as raw bytes, and scan errors show in the Disk tab.

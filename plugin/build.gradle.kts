@@ -1,5 +1,6 @@
 // Android Studio plugin: UI and wiring only; logic lives in :core.
 import java.util.Properties
+import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
@@ -47,14 +48,22 @@ intellijPlatform {
             untilBuild = provider { null }
         }
         changeNotes = """
+            <p>First release.</p>
             <ul>
-              <li>The failure pop-up and the Memory settings tab now suggest the same limits.</li>
-              <li>When Gradle hangs and vanishes after hitting its own memory limit, BuildMedic now says so instead of blaming the Mac's memory.</li>
-              <li>BuildMedic has its own icon on the tool window bar, and the button is highlighted while you use the panel.</li>
+              <li>Explains out-of-memory, vanished-daemon, full-disk and lock failures, with a one-click fix.</li>
+              <li>Memory settings tab: effective limits, where they come from, suggestions for this Mac.</li>
+              <li>Disk tab: safe cleanup of old Studio versions, Gradle caches, build folders, emulators and logs.</li>
+              <li>Cleanup reminder after Studio updates and every 4 weeks.</li>
             </ul>
         """.trimIndent()
     }
     pluginVerification {
-        ides { local(file(studioPath)) }
+        ides {
+            local(file(studioPath))
+            // untilBuild is open, so the Marketplace also checks the newest IntelliJ release and preview. Keep this one
+            // current; check a preview with -PverifyPreview=<build number> (previews get deleted, so none is pinned).
+            create(IntelliJPlatformType.IntellijIdea, "2026.2.6")
+            providers.gradleProperty("verifyPreview").orNull?.let { create(IntelliJPlatformType.IntellijIdea, it) }
+        }
     }
 }

@@ -35,12 +35,11 @@ private val LOG = Logger.getInstance("BuildMedic")
  */
 class MedicIssueChecker : GradleIssueChecker {
     override fun check(issueData: GradleIssueData): BuildIssue? {
-        // toString() keeps the original exception class (e.g. java.lang.OutOfMemoryError) across Gradle's wrappers.
-        val text = generateSequence(issueData.error) { it.cause }.take(30).joinToString("\n") { it.toString() }
-        val jvmArgs = issueData.buildEnvironment?.java?.jvmArguments.orEmpty()
-        val projectDir = Path.of(issueData.projectPath)
+        val failure = FailureData(issueData)
+        val text = failure.text
+        val projectDir = failure.projectDir ?: return null
         val limits = if (SystemInfo.isMac) MacMemory.now().run { ConfigAdvisor.suggest(ramMb, studioMb, emulatorsMb) } else null
-        val diagnoses = Explainer.explain(text, jvmArgs, limits, HeapDumps.recentGradleDump(projectDir))
+        val diagnoses = Explainer.explain(text, failure.jvmArguments, limits, HeapDumps.recentGradleDump(projectDir))
         LOG.info("BuildMedic: ${diagnoses.map { it.cause }} for failure chain:\n${text.take(4000)}")
         if (diagnoses.isEmpty()) return null
         // Studio syncs run a "phased build action"; builds say "Could not execute build".
