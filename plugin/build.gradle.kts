@@ -9,7 +9,7 @@ plugins {
     id("org.jetbrains.intellij.platform")
 }
 
-version = "0.1.1"
+version = "0.2.0"
 
 repositories {
     mavenCentral()
@@ -48,12 +48,19 @@ intellijPlatform {
             untilBuild = provider { null }
         }
         changeNotes = """
-            <p>First release.</p>
+            <p>Lessons from a real 940-module app.</p>
             <ul>
-              <li>Explains out-of-memory, vanished-daemon, full-disk and lock failures, with a one-click fix.</li>
-              <li>Memory settings tab: effective limits, where they come from, suggestions for this Mac.</li>
-              <li>Disk tab: safe cleanup of old Studio versions, Gradle caches, build folders, emulators and logs.</li>
-              <li>Cleanup reminder after Studio updates and every 4 weeks.</li>
+              <li>Memory settings suggests new limits only when they don't fit this Mac, or after a build ran out of
+                memory at that limit. No fixed 16 GB ceiling; your own flags and Metaspace limit are kept.</li>
+              <li>Finds the real error in Gradle's daemon log when a build only says "Could not receive a message from
+                the daemon" or "daemon disappeared", and explains -XX:+ExitOnOutOfMemoryError hiding out-of-memory errors.</li>
+              <li>Catches failed builds run outside Android Studio (Terminal, scripts, agents) while Studio is open.</li>
+              <li>Keeps dated copies of your personal gradle.properties memory settings, and lists the settings each
+                earlier Gradle run started with.</li>
+              <li>Disk tab says what each item is and which projects use each Gradle version, with Show in Finder;
+                versions in use are never pre-ticked.</li>
+              <li>New Gradle processes tab: what each daemon is building, for which project; stop any of them.</li>
+              <li>Explains "No connected devices!".</li>
             </ul>
         """.trimIndent()
     }
@@ -62,7 +69,7 @@ intellijPlatform {
             local(file(studioPath))
             // untilBuild is open, so the Marketplace also checks the newest IntelliJ release and preview. Keep this one
             // current; check a preview with -PverifyPreview=<build number> (previews get deleted, so none is pinned).
-            create(IntelliJPlatformType.IntellijIdea, "2026.2.6")
+            create(IntelliJPlatformType.IntellijIdea, "2026.3.1")
             providers.gradleProperty("verifyPreview").orNull?.let { create(IntelliJPlatformType.IntellijIdea, it) }
         }
     }
