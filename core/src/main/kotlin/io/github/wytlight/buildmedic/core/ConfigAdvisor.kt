@@ -26,6 +26,9 @@ data class Finding(val title: String, val detail: String, val settingKey: String
 
 data class Suggestion(val gradleXmxMb: Long, val kotlinXmxMb: Long, val metaspaceMb: Long)
 
+/** A build that ran out of memory: [cause] is [Cause.GRADLE_HEAP] or [Cause.KOTLIN_DAEMON_MEMORY], at [limitMb]. */
+data class OutOfMemory(val cause: Cause, val limitMb: Long, val at: java.time.Instant, val project: String)
+
 data class Advice(
     val settings: List<Setting>,
     val budget: List<MemoryLine>,
@@ -34,6 +37,8 @@ data class Advice(
     val findings: List<Finding>,
     val suggestion: Suggestion,
     val recommendations: List<Recommendation> = emptyList(),
+    /** The limits BuildMedic stands behind right now: today's, or the recommended ones. The failure pop-up names these. */
+    val limits: Suggestion = suggestion,
 )
 
 /** Effective Gradle and Kotlin memory settings, what they add up to, and what to change. */
@@ -68,7 +73,9 @@ object ConfigAdvisor {
         return KEYS.mapNotNull { k -> all.getProperty(k)?.trim()?.let { k to it } }.toMap()
     }
 
-    fun advise(settings: List<Setting>, ramMb: Long, studioHeapMb: Long, emulatorsMb: Long): Advice {
+    /** [failures]: builds that ran out of memory, the only reason to raise a limit. */
+    fun advise(settings: List<Setting>, ramMb: Long, studioHeapMb: Long, emulatorsMb: Long,
+               failures: List<OutOfMemory> = emptyList()): Advice {
         val byKey = settings.associateBy { it.key }
         val findings = mutableListOf<Finding>()
         val quarterRam = ramMb / 4
@@ -102,7 +109,22 @@ object ConfigAdvisor {
             kotlinArgs != null -> Explainer.xmx(kotlinArgs) ?: quarterRam
             else -> gradleXmx
         }
-        // Kotlin copying Gradle's limit is covered by the kotlin.daemon.jvmargs recommendation, not repeated as a finding.
+        if (!inProcess && kotlinArgs == null && gradleXmx >= 2048) findings += Finding(
+            "The Kotlin compiler copies Gradle's limit",
+            "kotlin.daemon.jvmargs isn't set, so the Kotlin daemon gets Gradle's ${gb(gradleXmx)} too, and both can grow to it " +
+                "at the same time. Set kotlin.daemon.jvmargs to give it a limit of its own.",
+            "kotlin.daemon.jvmargs",
+        )
+
+        // Seen for real: with this flag a Gradle out of memory only shows up as "daemon disappeared", with no error anywhere.
+        val exitsOnOom = gradleArgs.orEmpty().any { it == "-XX:+ExitOnOutOfMemoryError" || it == "-XX:+CrashOnOutOfMemoryError" }
+        if (exitsOnOom && "-XX:+HeapDumpOnOutOfMemoryError" !in gradleArgs.orEmpty()) findings += Finding(
+            "Out-of-memory errors are hidden",
+            "-XX:+ExitOnOutOfMemoryError makes Gradle quit the moment it runs out of memory, without an error message or a " +
+                "memory dump, so the build only says the daemon disappeared. Remove it to see the error, or add " +
+                "-XX:+HeapDumpOnOutOfMemoryError to keep a memory dump (as big as the limit, written to the project folder).",
+            "org.gradle.jvmargs",
+        )
 
         settings.filter { it.hiddenProjectValue != null }.forEach {
             findings += Finding(
@@ -141,19 +163,47 @@ object ConfigAdvisor {
         ))
 
         val suggestion = suggest(ramMb, studioHeapMb, emulatorsMb)
-        return Advice(settings, budget, total, ramMb, findings, suggestion, recommend(byKey, suggestion, inProcess, gradleXmx, kotlinXmx))
+        // Lower a limit only when everything together doesn't fit; raise one only after it ran out of memory, and only
+        // as far as still fits. A limit that works and fits is left alone, whatever the formula says (seen for real:
+        // 0.1.1 told a 48 GB Mac to go from a working 20 GB down to 16 GB, and the build broke).
+        val fits = ramMb * 85 / 100
+        var after = total
+        fun target(nowMb: Long, suggestedMb: Long, failed: OutOfMemory?, copies: Int): Long {
+            val room = (fits - after) / copies
+            val mb = when {
+                total > fits && suggestedMb < nowMb -> suggestedMb
+                failed != null && nowMb <= failed.limitMb && room > 0 ->
+                    (minOf(maxOf(suggestedMb, nowMb * 3 / 2), nowMb + room) / 1024 * 1024).coerceAtLeast(nowMb)
+                else -> nowMb
+            }
+            after += (mb - nowMb) * copies
+            return mb
+        }
+        fun lastFailure(cause: Cause) = failures.filter { it.cause == cause }.maxByOrNull { it.at }
+        val gradleFailed = lastFailure(Cause.GRADLE_HEAP)
+        val kotlinFailed = lastFailure(Cause.KOTLIN_DAEMON_MEMORY)
+        // An unset Kotlin limit copies Gradle's, so raising Gradle raises both.
+        val gradleMb = target(gradleXmx, suggestion.gradleXmxMb, gradleFailed, if (!inProcess && kotlinArgs == null) 2 else 1)
+        val kotlinMb = if (inProcess || (kotlinArgs == null && kotlinFailed == null)) kotlinXmx
+            else target(kotlinXmx, suggestion.kotlinXmxMb, kotlinFailed, 1)
+        val recs = recommend(byKey, gradleXmx, gradleMb, gradleFailed, kotlinXmx, kotlinMb, kotlinFailed, suggestion.metaspaceMb)
+        return Advice(settings, budget, total, ramMb, findings, suggestion, recs, Suggestion(gradleMb, kotlinMb, metaspace))
     }
 
     /** What the team gets without personal settings: the line new Android Studio projects ship with. */
     const val TEAM_MINIMUM = "-Xmx2g -Dfile.encoding=UTF-8"
 
+    private val day = java.time.format.DateTimeFormatter.ofPattern("d MMM").withZone(java.time.ZoneId.systemDefault())
+    private fun because(f: OutOfMemory?, what: String) =
+        f?.let { "$what ran out of memory at ${gb(it.limitMb)} on ${day.format(it.at)} (${it.project}). " }.orEmpty()
+
     /**
      * Which file to change, and to what. Memory limits depend on each Mac, so they go in the user's own file; the
      * project's file holds a shared minimum. A user-level line replaces the project's whole line, so lines built here
-     * keep the project's other options.
+     * keep the project's other options, and your own value wins where both set the same flag.
      */
-    fun recommend(byKey: Map<String, Setting>, s: Suggestion, kotlinInProcess: Boolean,
-                  gradleNowMb: Long, kotlinNowMb: Long): List<Recommendation> {
+    private fun recommend(byKey: Map<String, Setting>, gradleNowMb: Long, gradleMb: Long, gradleFailed: OutOfMemory?,
+                          kotlinNowMb: Long, kotlinMb: Long, kotlinFailed: OutOfMemory?, metaspaceMb: Long): List<Recommendation> {
         val out = mutableListOf<Recommendation>()
         val gradle = byKey["org.gradle.jvmargs"]
         if (gradle?.projectValue == null) out += Recommendation(Source.PROJECT, "Add", "org.gradle.jvmargs", TEAM_MINIMUM,
@@ -162,47 +212,65 @@ object ConfigAdvisor {
             "Without it, teammates who have no setting of their own start at Gradle's 512 MB, too little for most Android projects. " +
                 "New Android Studio projects ship with this line.")
 
-        val gradleTarget = jvmLine(gradle?.userValue ?: gradle?.projectValue, s.gradleXmxMb, s.metaspaceMb, keepFrom = gradle?.projectValue)
-        val gradleNow = gradle?.value
-        if (tokens(gradleNow) != tokens(gradleTarget)) {
-            val dropped = tokens(gradle?.projectValue) - tokens(gradle?.userValue) - memoryFlags(gradle?.projectValue)
+        val userNames = tokens(gradle?.userValue).map(::flagName).toSet()
+        val dropped = if (gradle?.userValue == null) emptyList()
+            else tokens(gradle.projectValue).filter { flagName(it) !in userNames && !isMemoryFlag(it) }
+        if (gradleMb != gradleNowMb || dropped.isNotEmpty()) {
+            // Gradle's built-in 384 MB Metaspace goes with a missing line; a line without a Metaspace limit has none, so leave it.
+            val line = jvmLine(gradle?.userValue ?: gradle?.projectValue, gradleMb, metaspaceMb.takeIf { gradle?.value == null }, keepFrom = gradle?.projectValue)
             val why = buildList {
                 val yours = gradle?.userValue?.let { Explainer.xmx(it.split(Regex("\\s+"))) }
                 val projects = gradle?.projectValue?.let { Explainer.xmx(it.split(Regex("\\s+"))) }
                 if (yours != null && projects != null && yours < projects) add("Your line lowers the project's limit (${gb(projects)}) to ${gb(yours)}.")
-                if (gradle?.userValue != null && dropped.isNotEmpty()) add("Your line drops the project's ${dropped.joinToString(" ")}, because it replaces the whole line; this puts them back.")
-                add("Uses the limit that fits this Mac, on this Mac only" + (if (gradle?.projectValue != null && gradle.userValue == null) ", and keeps the project's other options." else "."))
+                if (dropped.isNotEmpty()) add("Your line drops the project's ${dropped.joinToString(" ")}, because it replaces the whole line; this puts them back.")
+                if (gradleMb != gradleNowMb) add("This Mac only" + (if (gradle?.projectValue != null && gradle.userValue == null) ", keeping the project's other options." else "."))
             }.joinToString(" ")
             val (title, gain) = when {
-                s.gradleXmxMb > gradleNowMb -> "Give Gradle more room" to
-                    "Big builds are less likely to run out of memory. It's a ceiling: Gradle only uses it when it needs to."
-                s.gradleXmxMb < gradleNowMb -> "Lower Gradle's limit to fit this Mac" to
+                gradleMb > gradleNowMb -> "Give Gradle more room" to because(gradleFailed, "Gradle") +
+                    "This raises it as far as fits this Mac. It's a ceiling: Gradle only uses it when it needs to."
+                gradleMb < gradleNowMb -> "Lower Gradle's limit to fit this Mac" to
                     "Leaves room for Android Studio and your other apps, so your Mac doesn't slow down or close Gradle mid-build."
                 else -> "Fix your Gradle line" to "Keeps the project's options that your own line leaves out."
             }
-            out += Recommendation(Source.USER, if (gradle?.userValue == null) "Add" else "Change", "org.gradle.jvmargs", gradleTarget, title, gain, why)
+            out += Recommendation(Source.USER, if (gradle?.userValue == null) "Add" else "Change", "org.gradle.jvmargs", line, title, gain, why)
         }
 
         val kotlin = byKey["kotlin.daemon.jvmargs"]
-        val kotlinTarget = jvmLine(kotlin?.userValue ?: kotlin?.projectValue, s.kotlinXmxMb, null, keepFrom = null)
-        if (!kotlinInProcess && tokens(kotlin?.value) != tokens(kotlinTarget)) out += Recommendation(Source.USER,
-            if (kotlin?.userValue == null) "Add" else "Change", "kotlin.daemon.jvmargs", kotlinTarget,
-            if (s.kotlinXmxMb >= kotlinNowMb) "Give the Kotlin compiler more room" else "Lower the Kotlin compiler's limit",
-            if (s.kotlinXmxMb >= kotlinNowMb) "Kotlin code compiles without running out of memory, even in big modules."
+        if (kotlinMb != kotlinNowMb) out += Recommendation(Source.USER,
+            if (kotlin?.userValue == null) "Add" else "Change", "kotlin.daemon.jvmargs",
+            jvmLine(kotlin?.userValue ?: kotlin?.projectValue, kotlinMb, null, keepFrom = null),
+            if (kotlinMb > kotlinNowMb) "Give the Kotlin compiler more room" else "Lower the Kotlin compiler's limit",
+            if (kotlinMb > kotlinNowMb) because(kotlinFailed, "The Kotlin compiler") + "This raises it as far as fits this Mac."
             else "Frees memory for Gradle and your other apps.",
-            if (kotlin?.value == null) "Without it, the Kotlin compiler copies Gradle's limit. This gives it its own, sized for this Mac."
-            else "Uses the Kotlin compiler limit that fits this Mac, on this Mac only.")
+            if (kotlin?.value == null) "Without it, the Kotlin compiler copies Gradle's limit. This gives it its own."
+            else "This Mac only.")
         return out
     }
 
     private fun tokens(line: String?) = line?.split(Regex("\\s+"))?.filter { it.isNotBlank() }?.toSet().orEmpty()
     private fun isMemoryFlag(t: String) = t.startsWith("-Xmx") || t.startsWith("-XX:MaxMetaspaceSize=")
-    private fun memoryFlags(line: String?) = tokens(line).filter(::isMemoryFlag).toSet()
 
-    /** [base] with its memory flags replaced, plus any options from [keepFrom] it lacks. */
+    /** "-Xms2g" and "-Xms6g" set the same thing, so do "-XX:+UseParallelGC" and "-XX:-UseParallelGC". */
+    private fun flagName(t: String) = when {
+        t.startsWith("-XX:") -> "XX:" + t.removePrefix("-XX:").trimStart('+', '-').substringBefore('=')
+        t.startsWith("-D") -> t.substringBefore('=')
+        t.startsWith("-Xm") || t.startsWith("-Xss") -> t.take(4)
+        else -> t
+    }
+
+    /**
+     * [base] with -Xmx set to [xmxMb], plus the options from [keepFrom] it doesn't set itself. [base]'s own Metaspace
+     * limit stays; [metaspaceMb] is added only when there is none.
+     */
     private fun jvmLine(base: String?, xmxMb: Long, metaspaceMb: Long?, keepFrom: String?): String {
-        val rest = (tokens(base) + tokens(keepFrom)).filterNot(::isMemoryFlag)
-        return (listOf("-Xmx${xmxMb / 1024}g") + listOfNotNull(metaspaceMb?.let { "-XX:MaxMetaspaceSize=${it / 1024}g" }) + rest).joinToString(" ")
+        val own = tokens(base)
+        val names = own.map(::flagName).toSet()
+        val all = own + tokens(keepFrom).filter { flagName(it) !in names }
+        val metaspace = all.firstOrNull { it.startsWith("-XX:MaxMetaspaceSize=") }
+            ?: metaspaceMb?.let { "-XX:MaxMetaspaceSize=${it / 1024}g" }
+        val xmx = own.lastOrNull { it.startsWith("-Xmx") }?.takeIf { Explainer.xmx(listOf(it)) == xmxMb } // unchanged: keep as written
+            ?: if (xmxMb % 1024 == 0L) "-Xmx${xmxMb / 1024}g" else "-Xmx${xmxMb}m"
+        return (listOf(xmx) + listOfNotNull(metaspace) + all.filterNot(::isMemoryFlag)).joinToString(" ")
     }
 
     /**
@@ -213,7 +281,7 @@ object ConfigAdvisor {
         val free = (ramMb - OTHER_APPS_MB - studioHeapMb - emulatorsMb).coerceAtLeast(0)
         fun wholeGb(mb: Long, min: Long, max: Long) = (mb / 1024 * 1024).coerceIn(min, max)
         return Suggestion(
-            gradleXmxMb = wholeGb(free / 2, 2048, 16384),
+            gradleXmxMb = wholeGb(free / 2, 2048, Long.MAX_VALUE), // no fixed ceiling: a 940-module app needed 20 GB
             kotlinXmxMb = wholeGb(free / 4, 1024, 8192),
             metaspaceMb = 1024,
         )

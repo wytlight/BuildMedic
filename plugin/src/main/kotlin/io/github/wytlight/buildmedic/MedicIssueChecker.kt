@@ -1,6 +1,9 @@
 package io.github.wytlight.buildmedic
 
 import com.intellij.openapi.util.SystemInfo
+import com.intellij.ide.util.PropertiesComponent
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.util.messages.Topic
 import com.intellij.build.issue.BuildIssue
 import com.intellij.build.issue.BuildIssueQuickFix
 import com.intellij.build.issue.quickfix.OpenFileQuickFix
@@ -17,6 +20,8 @@ import io.github.wytlight.buildmedic.core.Diagnosis
 import io.github.wytlight.buildmedic.core.Explainer
 import io.github.wytlight.buildmedic.core.GradleProperties
 import io.github.wytlight.buildmedic.core.HeapDumps
+import io.github.wytlight.buildmedic.core.OutOfMemory
+import java.time.Instant
 import org.jetbrains.plugins.gradle.issue.GradleIssueChecker
 import org.jetbrains.plugins.gradle.issue.GradleIssueData
 import com.intellij.openapi.actionSystem.DataContext
@@ -38,8 +43,17 @@ class MedicIssueChecker : GradleIssueChecker {
         val failure = FailureData(issueData)
         val text = failure.text
         val projectDir = failure.projectDir ?: return null
-        val limits = if (SystemInfo.isMac) MacMemory.now().run { ConfigAdvisor.suggest(ramMb, studioMb, emulatorsMb) } else null
-        val diagnoses = Explainer.explain(text, failure.jvmArguments, limits, HeapDumps.recentGradleDump(projectDir))
+        val dump = HeapDumps.recentGradleDump(projectDir)
+        val causes = Explainer.explain(text, failure.jvmArguments, heapDump = dump).map { it.cause }
+        // Remember an out-of-memory failure: it's what lets the Memory settings tab suggest a higher limit. The pop-up
+        // then names the same numbers as that tab.
+        val limits = if (SystemInfo.isMac) MacMemory.now().run {
+            val settings = ConfigAdvisor.settings(projectDir)
+            val now = ConfigAdvisor.advise(settings, ramMb, studioMb, emulatorsMb).limits
+            OomHistory.record(causes, Explainer.xmx(failure.jvmArguments) ?: now.gradleXmxMb, now.kotlinXmxMb, projectDir)
+            ConfigAdvisor.advise(settings, ramMb, studioMb, emulatorsMb, OomHistory.all()).limits
+        } else null
+        val diagnoses = Explainer.explain(text, failure.jvmArguments, limits, dump)
         LOG.info("BuildMedic: ${diagnoses.map { it.cause }} for failure chain:\n${text.take(4000)}")
         if (diagnoses.isEmpty()) return null
         // Studio syncs run a "phased build action"; builds say "Could not execute build".
@@ -114,4 +128,33 @@ fun openGradleProperties(project: Project, file: Path, key: String) {
         .onFailure { LOG.warn("BuildMedic couldn't create $file", it) }
     LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file)
     OpenFileQuickFix.showFile(project, file, key)
+}
+
+/**
+ * Out-of-memory failures BuildMedic has seen, app-wide (your own gradle.properties covers every project).
+ * Stored as "CAUSE|limitMb|epochMillis|project" lines, newest last.
+ */
+object OomHistory {
+    private const val KEY = "buildmedic.outOfMemory"
+    fun interface Listener { fun recorded() }
+    val TOPIC: Topic<Listener> = Topic.create("BuildMedic out of memory", Listener::class.java)
+    private val kinds = setOf(Cause.GRADLE_HEAP, Cause.KOTLIN_DAEMON_MEMORY)
+
+    fun all(): List<OutOfMemory> = PropertiesComponent.getInstance().getValue(KEY).orEmpty().lines().mapNotNull { line ->
+        val (cause, mb, at, project) = line.split('|', limit = 4).takeIf { it.size == 4 } ?: return@mapNotNull null
+        OutOfMemory(runCatching { Cause.valueOf(cause) }.getOrNull() ?: return@mapNotNull null,
+            mb.toLongOrNull() ?: return@mapNotNull null, Instant.ofEpochMilli(at.toLongOrNull() ?: return@mapNotNull null), project)
+    }
+
+    fun record(causes: List<Cause>, gradleMb: Long, kotlinMb: Long, projectDir: Path) {
+        val now = Instant.now()
+        val old = all()
+        val new = causes.filter { it in kinds }.map { OutOfMemory(it, if (it == Cause.GRADLE_HEAP) gradleMb else kotlinMb, now, projectDir.fileName.toString()) }
+            // Studio asks the checker twice per failure.
+            .filterNot { n -> old.any { it.cause == n.cause && it.limitMb == n.limitMb && it.at > now.minusSeconds(60) } }
+        if (new.isEmpty()) return
+        PropertiesComponent.getInstance().setValue(KEY, (old + new).takeLast(20)
+            .joinToString("\n") { "${it.cause}|${it.limitMb}|${it.at.toEpochMilli()}|${it.project}" })
+        ApplicationManager.getApplication().messageBus.syncPublisher(TOPIC).recorded()
+    }
 }

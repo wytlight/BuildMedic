@@ -48,6 +48,8 @@ class BuildMedicToolWindowFactory : ToolWindowFactory, DumbAware {
         })
         toolWindow.contentManager.addContent(factory.createContent(DiskTab(project).component, "Disk", false))
         memory.refresh()
+        // A build just ran out of memory: the tab may now have a limit to suggest.
+        ApplicationManager.getApplication().messageBus.connect(toolWindow.disposable).subscribe(OomHistory.TOPIC, OomHistory.Listener { memory.refresh() })
         // Refresh by itself when any gradle.properties is saved (project's or personal), so it never shows stale values.
         project.messageBus.connect(toolWindow.disposable).subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
             override fun after(events: List<VFileEvent>) {
@@ -83,7 +85,7 @@ private class MemoryTab(private val project: Project) {
     fun refresh() {
         val dir = projectDir ?: return show { add(Ui.text("Open a Gradle project to see its memory settings.", muted = true)) }
         ApplicationManager.getApplication().executeOnPooledThread {
-            val advice = MacMemory.now().run { ConfigAdvisor.advise(ConfigAdvisor.settings(dir), ramMb, studioMb, emulatorsMb) }
+            val advice = MacMemory.now().run { ConfigAdvisor.advise(ConfigAdvisor.settings(dir), ramMb, studioMb, emulatorsMb, OomHistory.all()) }
             ApplicationManager.getApplication().invokeLater { show { render(advice, dir) } }
         }
     }
@@ -113,7 +115,8 @@ private class MemoryTab(private val project: Project) {
         }
 
         add(section("Suggested changes"))
-        if (a.recommendations.isEmpty()) add(Ui.Card(SETTLED).apply { add(Ui.text("Your settings already fit this Mac.")) })
+        if (a.recommendations.isEmpty()) add(Ui.Card(SETTLED).apply { add(Ui.text(
+            "No changes to suggest. BuildMedic suggests new limits only when they don't fit this Mac, or after a build runs out of memory.")) })
         a.recommendations.forEach { add(card(it, dir)) }
         add(Ui.text("After changing anything, stop the daemons so the new limits apply.", muted = true))
         add(Ui.row(Ui.dangerLink("Stop Gradle and Kotlin daemons…",

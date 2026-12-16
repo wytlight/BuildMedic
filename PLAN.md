@@ -172,3 +172,17 @@ Generated with `tools/bigproject.py` (our own stand-in for the archived Android 
 
 - A binary `Info.plist` in /Applications broke a strict UTF-8 read and the scan hung silently. Metadata files are now read as raw bytes, and scan errors show in the Disk tab.
 - First real clean-up on the dev Mac: freed 1.8 GB (AndroidStudio2026.1.3 caches and logs, 34 stopped daemon logs) and moved 3 MB of old settings to the Trash.
+
+## 0.2.0: lessons from a real 940-module app (one release, phase by phase)
+
+Found on a 48 GB work Mac (details kept out of this public repo): Gradle 20 GB worked; 10 GB failed in D8 dex merging (`GC overhead limit exceeded`, only in the daemon log; the client said "Could not receive a message from the daemon"); 16 GB runs vanished silently because `-XX:+ExitOnOutOfMemoryError` was set. Builds ran from the Terminal, so BuildMedic saw none of them. Its Memory settings tab told the user to go from 20 GB down to 16 GB, cut Metaspace from 2 GB to 1 GB and wrote both `-Xms2g` and `-Xms6g` into one line. The user lost their earlier personal line (user-level gradle.properties isn't in Git).
+
+0.1.1 has no other users yet, so everything ships together as 0.2.0, then gets tested on the work Mac.
+
+1. **Memory advice.** Warnings from the start ("Worth a look"); new numbers only with evidence. A limit is lowered when the total doesn't fit (over 85% of RAM), and raised only after a build ran out of memory at that limit (remembered app-wide, last 20), as far as still fits: the formula's number or 1.5x, whichever is higher. No fixed 16 GB ceiling for Gradle. An unset Kotlin limit is a warning, not a number (it copies Gradle's). The failure pop-up names the same limits as the tab, and the tab refreshes when a failure is recorded. Your own flags win over the project's by flag name (no `-Xms2g -Xms6g`); your Metaspace limit is kept. New "Worth a look": `ExitOnOutOfMemoryError` without `HeapDumpOnOutOfMemoryError` hides out-of-memory errors.
+2. **Failure explanations.** "Daemon disappeared" with `ExitOnOutOfMemoryError` set = out of memory. "Could not receive a message from the daemon" → read the daemon log for the real error. "No connected devices!" in one line. Wording for limits above the suggestion.
+3. **Terminal builds.** While Studio is open, notice failed builds in Gradle daemon logs (each log names the project folder per build: `Build{... currentDir=...}`), and show the same pop-up.
+4. **Settings history.** Dated copies of the memory keys of the personal gradle.properties when they change (only `KEYS`, never other values), with Copy line. "What you've tried": per daemon log, the start flags (first line: `jvm opts: [...]`), project and result.
+5. **Disk tab.** Plain per-row wording (what it is, what removing does, what it costs). Which projects use each Gradle version (Studio's recent projects + their wrapper version), info icon with Show in Finder; versions in use never pre-ticked. Old daemon logs no longer pre-ticked: they're the evidence for 2 and 4.
+6. **Running Gradle processes.** List with project (from the daemon log), Gradle version, memory, busy or idle; stop one, several or all. Kotlin daemons are shared, shown as such.
+7. **Release 0.2.0**, then update and test on the work Mac.
