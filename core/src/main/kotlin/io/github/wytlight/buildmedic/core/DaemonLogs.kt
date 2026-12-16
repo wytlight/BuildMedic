@@ -32,6 +32,21 @@ object DaemonLogs {
             ?.joinToString("\n")
     }.getOrNull().orEmpty()
 
+    /**
+     * Folders that Gradle built in the last [within], from daemon logs: projects built only from the Terminal too.
+     * Reads whole logs, a line at a time (they reach hundreds of MB), so call it off the UI thread.
+     */
+    fun builtProjects(gradleUserHome: Path = GradleProperties.defaultUserHome(), now: Instant = Instant.now(),
+                      within: Duration = Duration.ofDays(30)): Set<Path> =
+        all(gradleUserHome).filter { runCatching { Files.getLastModifiedTime(it).toInstant() > now - within }.getOrDefault(false) }
+            .flatMap { log ->
+                runCatching {
+                    java.io.BufferedReader(java.io.InputStreamReader(Files.newInputStream(log), Charsets.UTF_8)).useLines { lines ->
+                        lines.filter { "Received command: Build{" in it }.mapNotNull { BUILD.find(it)?.groupValues?.get(1) }.toSet()
+                    }
+                }.getOrDefault(emptySet())
+            }.map { Path.of(it) }.toSet()
+
     /** The project folder of the log's latest build, and the log from that build on. */
     private fun lastBuild(log: Path): Pair<String, String>? {
         // ponytail: last 8 MB only; a build that wrote more than that before failing starts before it, and then we

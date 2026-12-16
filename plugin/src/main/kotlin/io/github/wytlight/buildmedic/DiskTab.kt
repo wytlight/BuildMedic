@@ -7,7 +7,9 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.Task
+import com.intellij.ide.actions.RevealFileAction
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.ui.Messages
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.TitledSeparator
@@ -16,8 +18,10 @@ import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.components.panels.VerticalLayout
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import io.github.wytlight.buildmedic.Ui.setLink
 import io.github.wytlight.buildmedic.core.CleanupItem
 import io.github.wytlight.buildmedic.core.ConfigAdvisor.gb
+import io.github.wytlight.buildmedic.core.DaemonLogs
 import io.github.wytlight.buildmedic.core.Daemons
 import io.github.wytlight.buildmedic.core.DiskCleanup
 import io.github.wytlight.buildmedic.core.Disposal
@@ -26,6 +30,7 @@ import java.awt.BorderLayout
 import java.awt.Desktop
 import java.awt.Dimension
 import java.nio.file.Path
+import kotlin.io.path.name
 import com.intellij.ui.JBColor
 import java.awt.Color
 import java.nio.file.Files
@@ -37,12 +42,18 @@ import javax.swing.Scrollable
 
 private val LOG = com.intellij.openapi.diagnostic.Logger.getInstance("BuildMedic")
 
-fun scanEnv(project: Project) = ScanEnv(
-    home = Path.of(System.getProperty("user.home")),
+fun scanEnv(project: Project, home: Path = Path.of(System.getProperty("user.home"))) = ScanEnv(
+    home = home,
     projectDir = project.basePath?.let(Path::of),
     studioApp = Path.of(PathManager.getHomePath()).parent, // ".../Android Studio.app/Contents" -> the app
     runningPids = Daemons.list().map { it.pid }.toSet(),
     runningAvds = Daemons.runningAvds(),
+    // Which Gradle versions are in use: Studio's recent and open projects, and projects built from the Terminal.
+    knownProjects = {
+        DiskCleanup.recentProjects(Path.of(PathManager.getOptionsPath(), "recentProjects.xml"), home) +
+            ProjectManager.getInstance().openProjects.mapNotNull { it.basePath?.let(Path::of) } +
+            DaemonLogs.builtProjects().filter { Files.isDirectory(it) }
+    },
 )
 
 /** The "Disk" tab: what can be removed, its size and cost, and nothing goes without confirmation. */
@@ -138,8 +149,13 @@ class DiskTab(private val project: Project) {
                 made += item to box
                 content.add(box)
                 val used = item.lastUsed?.let { " Last changed ${date.format(it)}." }.orEmpty()
-                content.add(Ui.text("${verb(item.disposal)}. ${item.why}$used You lose: ${item.cost}", muted = true, small = true)
-                    .apply { border = JBUI.Borders.empty(0, 24, 10, 0) })
+                content.add(JPanel(VerticalLayout(Ui.gap(4))).apply {
+                    isOpaque = false
+                    border = JBUI.Borders.empty(0, 24, 10, 0)
+                    add(Ui.text("${item.why}$used", muted = true, small = true))
+                    add(Ui.text("If you remove it: ${verb(item.disposal)}. You lose: ${item.cost}", muted = true, small = true))
+                    if (item.usedBy.isNotEmpty()) add(usedBy(item.usedBy))
+                })
             }
         }
         boxes = made
@@ -152,7 +168,28 @@ class DiskTab(private val project: Project) {
         updateTotal()
     }
 
-    private fun verb(d: Disposal) = if (d == Disposal.DELETE) "Deleted for good" else "Moved to the Trash"
+    private fun verb(d: Disposal) =
+        if (d == Disposal.DELETE) "it's deleted for good, not moved to the Trash" else "it's moved to the Trash, so you can put it back"
+
+    /** "Used by 2 projects ▸", opening to each project's folder with a Show in Finder link. */
+    private fun usedBy(projects: List<Path>): JPanel {
+        val home = System.getProperty("user.home")
+        val label = "Used by ${projects.size} ${if (projects.size == 1) "project" else "projects"}"
+        val list = JPanel(VerticalLayout(Ui.gap(2))).apply {
+            isOpaque = false; isVisible = false
+            border = JBUI.Borders.emptyLeft(12)
+            projects.forEach { p ->
+                add(Ui.row(Ui.text("${p.name}  ${p.toString().replaceFirst(home, "~")}", small = true),
+                    Ui.link("Show in Finder") { RevealFileAction.openDirectory(p.toFile()) }))
+            }
+        }
+        lateinit var toggle: javax.swing.JLabel
+        toggle = Ui.link("$label ▸", "The projects whose Gradle wrapper asks for this version") {
+            list.isVisible = !list.isVisible
+            toggle.setLink("$label ${if (list.isVisible) "▾" else "▸"}")
+        }
+        return JPanel(VerticalLayout(Ui.gap(2))).apply { isOpaque = false; add(toggle); add(list) }
+    }
 
     private fun selected() = boxes.filter { it.second.isSelected }.map { it.first }
 

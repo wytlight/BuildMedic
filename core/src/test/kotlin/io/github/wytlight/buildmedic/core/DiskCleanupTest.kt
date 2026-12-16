@@ -79,6 +79,7 @@ class DiskCleanupTest {
         file(home.resolve(".gradle/daemon/8.13/daemon-222.out.log")) // pid 222 is running
         val logs = scan().single { it.category == "Old daemon logs" }
         assertEquals("Logs of 1 stopped daemon" to listOf("daemon-111.out.log"), logs.title to logs.paths.map { it.fileName.toString() })
+        assertFalse(logs.recommended) // they hold Earlier Gradle runs and the real error of silent failures
     }
 
     @Test fun `Gradle versions not used for two weeks are ticked, the project's own never`() {
@@ -94,6 +95,28 @@ class DiskCleanupTest {
         assertEquals(mapOf("Gradle 8.13" to false, "Gradle 9.7.1" to true, "Downloaded libraries" to false), items.mapValues { it.value.recommended })
         assertEquals(2, items.getValue("Gradle 9.7.1").paths.size) // its cache and its download
         assertTrue(items.values.all { it.stopsDaemons })
+    }
+
+    @Test fun `a Gradle version another project on this Mac uses is never ticked, and says which`() {
+        val other = home.resolve("Work/big-app")
+        file(other.resolve("gradle/wrapper/gradle-wrapper.properties"), "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.1-all.zip")
+        val f = file(home.resolve(".gradle/wrapper/dists/gradle-9.1-all/abc/f"))
+        val longAgo = FileTime.from(Instant.now().minus(Duration.ofDays(40)))
+        generateSequence(f) { it.parent }.takeWhile { it != home.resolve(".gradle") }.forEach { Files.setLastModifiedTime(it, longAgo) }
+        val item = DiskCleanup.scan(env.copy(knownProjects = { listOf(other) })).single { it.title == "Gradle 9.1" }
+        assertFalse(item.recommended)
+        assertEquals(listOf(other), item.usedBy)
+        assertTrue("1 project on this Mac uses it" in item.why)
+    }
+
+    @Test fun `recent projects come from Studio's list, with the home folder filled in`() {
+        val other = home.resolve("Work/big-app").createDirectories()
+        val xml = file(home.resolve("recentProjects.xml"), """
+            <application><component name="RecentProjectsManager"><option name="additionalInfo"><map>
+              <entry key="${'$'}USER_HOME${'$'}/Work/big-app"><value/></entry>
+              <entry key="${'$'}USER_HOME${'$'}/Work/deleted-app"><value/></entry>
+            </map></option></component></application>""")
+        assertEquals(listOf(other), DiskCleanup.recentProjects(xml, home))
     }
 
     @Test fun `leftover module folders from another branch are ticked, this project's build output isn't`() {

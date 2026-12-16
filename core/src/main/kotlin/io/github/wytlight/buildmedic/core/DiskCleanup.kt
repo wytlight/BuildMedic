@@ -32,6 +32,8 @@ data class CleanupItem(
     val recommended: Boolean,
     /** Gradle's own folders: running daemons must be stopped before these go, or their next build breaks. */
     val stopsDaemons: Boolean = false,
+    /** Projects on this Mac that use it, for a Gradle version. */
+    val usedBy: List<Path> = emptyList(),
 )
 
 /** What the scan needs to know about this Mac. [studioApp] is the running Android Studio, never offered for removal. */
@@ -43,6 +45,8 @@ data class ScanEnv(
     /** Names of running emulators, as `-avd <name>` gives them. Never offered for removal. */
     val runningAvds: Set<String> = emptySet(),
     val applicationsDirs: List<Path> = listOf(Path.of("/Applications"), home.resolve("Applications")),
+    /** Project folders on this Mac, to tell which Gradle versions are in use. Called only when Gradle's folders are measured. */
+    val knownProjects: () -> List<Path> = { emptyList() },
 )
 
 data class CleanResult(val deletedKb: Long, val trashedKb: Long, val failed: List<Path>)
@@ -158,9 +162,12 @@ object DiskCleanup {
         // A running daemon still has its log open: deleting it frees nothing until the daemon stops, so leave those.
         val stopped = logs.filter { pid(it) !in env.runningPids }
         if (stopped.isEmpty()) return emptyList()
+        // Not ticked: they're the record behind "Earlier Gradle runs" and where the real error of a silent failure is.
         return listOf(item("Old daemon logs", "Logs of ${stopped.size} stopped ${if (stopped.size == 1) "daemon" else "daemons"}", stopped,
-            "Gradle keeps a log per daemon. A long-running daemon's log can reach hundreds of MB.",
-            "Nothing for building.", Disposal.DELETE, recommended = true))
+            "Gradle writes a log for each daemon, the background process that runs builds. A long-running daemon's log can " +
+                "reach hundreds of MB. BuildMedic reads them for Earlier Gradle runs in Memory settings, and to find the real " +
+                "error when a build fails without one.",
+            "That record of earlier builds and the settings they ran with. Nothing for building.", Disposal.DELETE, recommended = false))
     }
 
     // --- Gradle: per-version caches and downloads, and the caches every version shares
@@ -171,20 +178,28 @@ object DiskCleanup {
         val gradle = env.home.resolve(".gradle")
         val caches = children(gradle.resolve("caches"))
         val dists = children(gradle.resolve("wrapper/dists"))
-        val projectVersion = env.projectDir?.let(::wrapperVersion)
         // daemon/<version> is left out: it holds the logs [daemonLogs] already offers.
         val versions = (caches.map { it.name } + dists.map { distVersion(it.name) })
             .filter { it.isNotEmpty() && it.first().isDigit() }.distinct()
+        val projects = if (versions.isEmpty()) emptyMap()
+            else (env.knownProjects() + listOfNotNull(env.projectDir)).map { it.normalize() }.distinct()
+                .mapNotNull { p -> wrapperVersion(p)?.let { it to p } }.groupBy({ it.first }, { it.second })
         val perVersion = versions.map { v ->
             val paths = caches.filter { it.name == v } + dists.filter { distVersion(it.name) == v }
             val used = lastUsed(paths)
-            val mine = v == projectVersion
+            val usedBy = projects[v].orEmpty().sortedBy { it.name.lowercase() }
             val stale = used != null && used < Instant.now().minus(unusedFor)
-            item("Gradle versions", "Gradle $v", paths,
-                if (mine) "This project uses Gradle $v." else "Its own caches and the Gradle $v download. Gradle removes these itself after 30 days unused.",
-                if (mine) "A fresh download and a slow first build; Studio shows red code until you sync again."
-                else "A project still on Gradle $v downloads it again and builds slowly once.",
-                Disposal.DELETE, recommended = !mine && stale, stopsDaemons = true)
+            val what = "Gradle $v: its download (wrapper/dists) and its own caches (caches/$v)."
+            CleanupItem("Gradle versions", "Gradle $v", paths, sizeKb(paths), used,
+                if (usedBy.isNotEmpty()) "$what ${if (usedBy.size == 1) "1 project on this Mac uses it." else "${usedBy.size} projects on this Mac use it."}"
+                else "$what No project BuildMedic knows of uses it (it checks Android Studio's recent projects and the " +
+                    "projects Gradle's logs show being built). Gradle deletes these itself after 30 days without use.",
+                if (usedBy.size == 1) "That project downloads Gradle $v again (around 150 MB) and its next build is slow. " +
+                    "Android Studio shows red code until it syncs again."
+                else if (usedBy.isNotEmpty()) "Those projects download Gradle $v again (around 150 MB) and their next build is slow. " +
+                    "Android Studio shows red code until they sync again."
+                else "If a project still uses Gradle $v, it downloads it again and builds slowly once.",
+                Disposal.DELETE, recommended = usedBy.isEmpty() && stale, stopsDaemons = true, usedBy = usedBy)
         }
         val downloads = caches.filter { Regex("modules-\\d+").matches(it.name) }
         val rebuilt = caches.filter { Regex("(jars|build-cache|transforms)-\\d+").matches(it.name) }
@@ -200,6 +215,15 @@ object DiskCleanup {
             },
         )
     }
+
+    /**
+     * Project folders in Android Studio's recent projects list (`options/recentProjects.xml`, which writes the home
+     * folder as `$USER_HOME$`), that still exist.
+     */
+    fun recentProjects(recentProjectsXml: Path, home: Path): List<Path> =
+        Regex("<entry key=\"([^\"]+)\"").findAll(readLoosely(recentProjectsXml))
+            .map { Path.of(it.groupValues[1].replace("\$USER_HOME\$", home.toString())) }
+            .filter { it.isDirectory() }.distinct().toList()
 
     /** "8.13" from the project's gradle/wrapper/gradle-wrapper.properties. */
     fun wrapperVersion(projectDir: Path): String? =
