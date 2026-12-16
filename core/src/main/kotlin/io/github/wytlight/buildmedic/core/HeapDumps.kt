@@ -16,7 +16,7 @@ object HeapDumps {
      */
     fun recentGradleDump(projectDir: Path, gradleUserHome: Path = GradleProperties.defaultUserHome(), now: Instant = Instant.now()): String? =
         runCatching {
-            val logs = list(gradleUserHome.resolve("daemon")).flatMap(::list).map { it.fileName.toString() }.toSet()
+            val logs = DaemonLogs.all(gradleUserHome).map { it.fileName.toString() }.toSet()
             list(projectDir).filter { f ->
                 val pid = NAME.matchEntire(f.fileName.toString())?.groupValues?.get(1)
                 pid != null && "daemon-$pid.out.log" in logs &&

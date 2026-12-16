@@ -16,6 +16,7 @@ import com.intellij.openapi.project.ProjectManager
 import com.intellij.pom.Navigatable
 import io.github.wytlight.buildmedic.core.Cause
 import io.github.wytlight.buildmedic.core.ConfigAdvisor
+import io.github.wytlight.buildmedic.core.DaemonLogs
 import io.github.wytlight.buildmedic.core.Diagnosis
 import io.github.wytlight.buildmedic.core.Explainer
 import io.github.wytlight.buildmedic.core.GradleProperties
@@ -41,19 +42,24 @@ private val LOG = Logger.getInstance("BuildMedic")
 class MedicIssueChecker : GradleIssueChecker {
     override fun check(issueData: GradleIssueData): BuildIssue? {
         val failure = FailureData(issueData)
-        val text = failure.text
         val projectDir = failure.projectDir ?: return null
+        // The real error is often only in Gradle's log: the build itself just says the daemon went away.
+        val text = listOf(failure.text, DaemonLogs.lastBuildErrors(projectDir)).filter { it.isNotEmpty() }.joinToString("\n")
+        val settings = ConfigAdvisor.settings(projectDir)
+        // Studio may not hand over the daemon's settings when it vanished; the files say what it was started with.
+        val jvmArgs = failure.jvmArguments.ifEmpty {
+            settings.firstOrNull { it.key == "org.gradle.jvmargs" }?.value?.split(Regex("\\s+")).orEmpty()
+        }
         val dump = HeapDumps.recentGradleDump(projectDir)
-        val causes = Explainer.explain(text, failure.jvmArguments, heapDump = dump).map { it.cause }
+        val causes = Explainer.explain(text, jvmArgs, heapDump = dump).map { it.cause }
         // Remember an out-of-memory failure: it's what lets the Memory settings tab suggest a higher limit. The pop-up
         // then names the same numbers as that tab.
-        val limits = if (SystemInfo.isMac) MacMemory.now().run {
-            val settings = ConfigAdvisor.settings(projectDir)
+        val (limits, current) = if (SystemInfo.isMac) MacMemory.now().run {
             val now = ConfigAdvisor.advise(settings, ramMb, studioMb, emulatorsMb).limits
-            OomHistory.record(causes, Explainer.xmx(failure.jvmArguments) ?: now.gradleXmxMb, now.kotlinXmxMb, projectDir)
-            ConfigAdvisor.advise(settings, ramMb, studioMb, emulatorsMb, OomHistory.all()).limits
-        } else null
-        val diagnoses = Explainer.explain(text, failure.jvmArguments, limits, dump)
+            OomHistory.record(causes, Explainer.xmx(jvmArgs) ?: now.gradleXmxMb, now.kotlinXmxMb, projectDir)
+            ConfigAdvisor.advise(settings, ramMb, studioMb, emulatorsMb, OomHistory.all()).limits to now
+        } else null to null
+        val diagnoses = Explainer.explain(text, jvmArgs, limits, dump, current)
         LOG.info("BuildMedic: ${diagnoses.map { it.cause }} for failure chain:\n${text.take(4000)}")
         if (diagnoses.isEmpty()) return null
         // Studio syncs run a "phased build action"; builds say "Could not execute build".
@@ -77,8 +83,8 @@ class MedicIssueChecker : GradleIssueChecker {
                     openGradleProperties(project, GradleProperties.userFile(), key)
                 })
             }
-            // Every cause but a full disk is fixed, or finished off, by fresh daemons.
-            if (SystemInfo.isMac && diagnoses.any { it.cause != Cause.DISK_FULL }) { // stopping daemons uses ps (macOS only for now)
+            // Every cause but a full disk or a missing device is fixed, or finished off, by fresh daemons.
+            if (SystemInfo.isMac && diagnoses.any { it.cause != Cause.DISK_FULL && it.cause != Cause.NO_DEVICE }) { // stopping daemons uses ps (macOS only for now)
                 notification.addAction(NotificationAction.createSimpleExpiring("Stop daemons") { stopDaemons(project, retry) }) // the result pop-up takes over
             }
         }

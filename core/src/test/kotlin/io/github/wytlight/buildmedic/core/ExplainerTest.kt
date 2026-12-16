@@ -99,4 +99,52 @@ class ExplainerTest {
         assertEquals(512, Explainer.xmx(listOf("-Xmx512M")))
         assertEquals(null, Explainer.xmx(listOf("-Xms1g")))
     }
+
+    // Seen for real on a 940-module app, 48 GB Mac, builds run from the Terminal.
+
+    @Test fun `a vanished daemon with ExitOnOutOfMemoryError ran out of memory`() {
+        val d = Explainer.explain("Gradle build daemon disappeared unexpectedly (it may have been killed or may have crashed)",
+            listOf("-Xmx16g", "-XX:+ExitOnOutOfMemoryError")).single()
+        assertEquals(GRADLE_HEAP, d.cause)
+        assertTrue("ExitOnOutOfMemoryError" in d.explanation && "16 GB" in d.explanation, d.explanation)
+    }
+
+    @Test fun `a daemon that stops answering, with and without its log`() {
+        val client = "org.gradle.launcher.daemon.client.DaemonConnectionException: Could not receive a message from the daemon."
+        assertEquals(listOf(DAEMON_DISAPPEARED), causes(client))
+        // The daemon log had the real error; the pop-up says out of memory, not "stopped mid-build" as well.
+        assertEquals(listOf(GRADLE_HEAP), causes("$client\njava.lang.OutOfMemoryError: GC overhead limit exceeded"))
+    }
+
+    @Test fun `install with no device`() = assertEquals(listOf(NO_DEVICE),
+        causes("Execution failed for task ':app:installDebug'.\n> com.android.builder.testing.api.DeviceException: No connected devices!"))
+
+    @Test fun `no room left for the Kotlin compiler says so instead of naming the same limit`() {
+        val same = Suggestion(20480, 4096, 2048)
+        val d = Explainer.explain(fixture("kotlin-daemon-oom-no-fallback"), limits = same, current = same).single()
+        assertTrue("already as high as fits" in d.fix && "-Xmx4g" !in d.fix, d.fix)
+        val more = Explainer.explain(fixture("kotlin-daemon-oom-no-fallback"), limits = same.copy(kotlinXmxMb = 6144), current = same).single()
+        assertTrue("kotlin.daemon.jvmargs=-Xmx6g" in more.fix, more.fix)
+    }
+
+    @Test fun `the latest build's errors are read from the daemon log`() {
+        val home = Files.createTempDirectory("gradle-home")
+        val dir = Files.createDirectories(home.resolve("daemon/9.9.4"))
+        val app = "/Users/dev/big-app"
+        fun build(project: String) = "2026-12-16T20:46:00.000+0530 [DEBUG] [org.gradle.launcher.daemon.server.DefaultIncomingConnectionHandler] " +
+            "Received command: Build{id=82bd080d-cc23-4876-a7eb-dfae08c2d321, currentDir=$project}.\n" +
+            // Seen for real: the daemon logs its own options, and this one has "OutOfMemoryError" in its name.
+            "Executing build with daemon context: DefaultDaemonContext[daemonOpts=-Xmx1g,-XX:+ExitOnOutOfMemoryError]\n"
+        val oom = "Caused by: java.lang.OutOfMemoryError: GC overhead limit exceeded\n\tat com.android.tools.r8.dex.DexMerger.merge\n"
+        // This app's latest build ran out; an earlier build of another project did too, and is ignored.
+        Files.writeString(dir.resolve("daemon-72748.out.log"), build("/Users/dev/other") + "OutOfMemoryError: Java heap space\n" + build(app) + oom)
+        // A newer daemon busy with another project is skipped; so is an hour-old log.
+        Files.writeString(dir.resolve("daemon-99175.out.log"), build("/Users/dev/other") + oom)
+        Files.writeString(dir.resolve("daemon-1.out.log"), build(app) + "java.io.IOException: No space left on device\n")
+        val now = Instant.now()
+        Files.setLastModifiedTime(dir.resolve("daemon-72748.out.log"), java.nio.file.attribute.FileTime.from(now.minusSeconds(120)))
+        Files.setLastModifiedTime(dir.resolve("daemon-1.out.log"), java.nio.file.attribute.FileTime.from(now.minusSeconds(3600)))
+        assertEquals("Caused by: java.lang.OutOfMemoryError: GC overhead limit exceeded",
+            DaemonLogs.lastBuildErrors(java.nio.file.Path.of(app), home, now))
+    }
 }
