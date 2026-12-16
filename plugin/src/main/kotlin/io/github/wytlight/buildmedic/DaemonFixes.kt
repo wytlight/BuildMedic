@@ -32,11 +32,16 @@ private fun daemons(n: Int) = if (n == 1) "1 daemon" else "$n daemons"
 
 private fun gb(mb: Long) = if (mb >= 1024) "%.1f GB".format(mb / 1024.0) else "$mb MB"
 
-/** Stops all of this user's Gradle and Kotlin daemons in the background, then reports what happened. */
-fun stopDaemons(project: Project?, retry: Retry?) {
+/**
+ * Stops this user's Gradle and Kotlin daemons (only those in [only], if given) in the background, then reports what
+ * happened and calls [then] on the UI thread.
+ */
+fun stopDaemons(project: Project?, retry: Retry?, only: Set<Long>? = null, then: () -> Unit = {}) {
     object : Task.Backgroundable(project, "Stopping Gradle and Kotlin daemons", false) {
+        override fun onFinished() = then()
+
         override fun run(indicator: ProgressIndicator) {
-            val daemons = Daemons.list()
+            val daemons = Daemons.list().filter { only == null || it.pid in only }
             if (daemons.isEmpty()) {
                 notifyResult(project, "No Gradle or Kotlin daemons were running.", NotificationType.INFORMATION, retry)
                 return

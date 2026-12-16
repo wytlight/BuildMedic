@@ -5,8 +5,21 @@ import java.util.concurrent.TimeUnit
 
 enum class DaemonKind { GRADLE, KOTLIN }
 
-/** A Gradle or Kotlin daemon process. [memoryMb] is what it uses right now (resident memory), not its limit. */
-data class Daemon(val pid: Long, val kind: DaemonKind, val version: String?, val memoryMb: Long, val xmxMb: Long?)
+/**
+ * A Gradle or Kotlin daemon process. [memoryMb] is what it uses right now (resident memory), not its limit.
+ * [java] is the Java program it runs on, which hints at what started it.
+ */
+data class Daemon(val pid: Long, val kind: DaemonKind, val version: String?, val memoryMb: Long, val xmxMb: Long?, val java: String = "") {
+    /**
+     * "VS Code" or "Android Studio" when the daemon runs on that app's own Java, otherwise null: Gradle's log doesn't
+     * say who asked for a build, and the Terminal or Studio with another JDK look alike.
+     */
+    val startedBy: String? get() = when {
+        "/.vscode/" in java || "redhat.java" in java -> "VS Code"
+        Regex("/Android Studio[^/]*\\.app/").containsMatchIn(java) -> "Android Studio"
+        else -> null
+    }
+}
 
 data class StopResult(val stopped: Int, val forced: Int, val stillRunning: Int, val freedMb: Long)
 
@@ -61,7 +74,8 @@ object Daemons {
             DaemonKind.GRADLE -> Regex("GradleDaemon (\\S+)").find(command)?.groupValues?.get(1)
             DaemonKind.KOTLIN -> Regex("kotlin-compiler-embeddable/([^/]+)/").find(command)?.groupValues?.get(1)
         }
-        Daemon(pid.toLong(), kind, version, rssKb.toLong() / 1024, Explainer.xmx(command.split(' ')))
+        // The Java path can hold spaces ("Android Studio.app"), so it ends at the first option, not the first space.
+        Daemon(pid.toLong(), kind, version, rssKb.toLong() / 1024, Explainer.xmx(command.split(' ')), command.substringBefore(" -"))
     }
 
     /**

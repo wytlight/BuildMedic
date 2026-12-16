@@ -52,6 +52,10 @@ data class GradleRun(
 object GradleRuns {
     private val STAMP = Regex("^(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}[+-]\\d{4})")
     private val STAMP_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSZ")
+
+    /** The time a daemon log line starts with. */
+    internal fun stamp(line: String): Instant? =
+        STAMP.find(line)?.let { runCatching { OffsetDateTime.parse(it.groupValues[1], STAMP_FORMAT).toInstant() }.getOrNull() }
     private val JVM_OPTS = Regex("jvm opts: \\[(.*)]")
     private val BUILD = Regex("Received command: Build\\{id=[^,]+, currentDir=([^}]+)}")
     private val ADDED_BY_GRADLE = listOf("-Duser.country=", "-Duser.language=", "-Duser.variant", "-Dfile.encoding=")
@@ -70,7 +74,7 @@ object GradleRuns {
         BufferedReader(InputStreamReader(Files.newInputStream(log), Charsets.UTF_8)).useLines { lines ->
             lines.forEachIndexed { i, line ->
                 if (i == 0) {
-                    started = STAMP.find(line)?.let { OffsetDateTime.parse(it.groupValues[1], STAMP_FORMAT).toInstant() }
+                    started = stamp(line)
                     opts = JVM_OPTS.find(line)?.groupValues?.get(1)?.split(", ").orEmpty()
                         .filterNot { o -> ADDED_BY_GRADLE.any { o.startsWith(it) } }
                 }

@@ -47,6 +47,30 @@ object DaemonLogs {
                 }.getOrDefault(emptySet())
             }.map { Path.of(it) }.toSet()
 
+    /**
+     * What the daemon with [log] is doing, from the log's last 8 MB: the projects it built there, and whether it's in
+     * the middle of a build (of the last of them) or idle, since when.
+     * ponytail: projects built only before the last 8 MB aren't listed; a long-lived daemon's first builds drop off.
+     */
+    fun activity(log: Path): DaemonActivity? = runCatching {
+        val projects = linkedSetOf<Path>()
+        var building = false; var since: Instant? = null
+        read(log, fromEnd = true).lineSequence().forEach { line ->
+            when {
+                "Received command: Build{" in line -> BUILD.find(line)?.let {
+                    Path.of(it.groupValues[1]).let { p -> projects.remove(p); projects.add(p) } // the latest goes last
+                    building = true; since = GradleRuns.stamp(line) ?: since
+                }
+                "The daemon has finished executing the build." in line -> { building = false; since = GradleRuns.stamp(line) ?: since }
+            }
+        }
+        DaemonActivity(projects.toList(), building, since)
+    }.getOrNull()
+
+    /** The log of the Gradle daemon with process id [pid], if Gradle wrote one. */
+    fun of(pid: Long, gradleUserHome: Path = GradleProperties.defaultUserHome()): Path? =
+        all(gradleUserHome).firstOrNull { it.fileName.toString() == "daemon-$pid.out.log" }
+
     /** The project folder of the log's latest build, and the log from that build on. */
     private fun lastBuild(log: Path): Pair<String, String>? {
         // ponytail: last 8 MB only; a build that wrote more than that before failing starts before it, and then we
@@ -68,6 +92,9 @@ object DaemonLogs {
     private fun list(dir: Path): List<Path> =
         if (Files.isDirectory(dir)) Files.list(dir).use { it.toList() } else emptyList()
 }
+
+/** See [DaemonLogs.activity]. [projects] ends with the latest; [building] means that one is being built now. */
+data class DaemonActivity(val projects: List<Path>, val building: Boolean, val since: Instant?)
 
 /** A failed build seen in a daemon log. [text] is Gradle's failure report and error lines, for [Explainer]. */
 data class LoggedFailure(val buildId: String, val projectDir: String, val text: String, val jvmOpts: List<String>)

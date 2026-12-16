@@ -38,7 +38,7 @@ import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.Timer
 
-/** The "BuildMedic" side panel: the Memory settings tab, then the Disk tab. */
+/** The "BuildMedic" side panel: the Memory settings tab, the Disk tab, then the Gradle processes tab. */
 class BuildMedicToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
         val factory = ContentFactory.getInstance()
@@ -51,6 +51,15 @@ class BuildMedicToolWindowFactory : ToolWindowFactory, DumbAware {
             preferredFocusableComponent = memory.focusTarget // without focus, Studio never shows the panel's button as selected
         })
         toolWindow.contentManager.addContent(factory.createContent(DiskTab(project).component, "Disk", false))
+        val processes = ProcessesTab(project)
+        val processesContent = factory.createContent(processes.component, "Gradle processes", false)
+        toolWindow.contentManager.addContent(processesContent)
+        // Processes come and go, so look again each time the tab is opened.
+        toolWindow.contentManager.addContentManagerListener(object : com.intellij.ui.content.ContentManagerListener {
+            override fun selectionChanged(event: com.intellij.ui.content.ContentManagerEvent) {
+                if (event.content == processesContent && event.operation == com.intellij.ui.content.ContentManagerEvent.ContentOperation.add) processes.refresh()
+            }
+        })
         memory.refresh()
         // A build just ran out of memory: the tab may now have a limit to suggest.
         ApplicationManager.getApplication().messageBus.connect(toolWindow.disposable).subscribe(OomHistory.TOPIC, OomHistory.Listener { memory.refresh() })
