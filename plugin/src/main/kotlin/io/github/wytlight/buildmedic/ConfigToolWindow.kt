@@ -24,6 +24,10 @@ import io.github.wytlight.buildmedic.core.Daemons
 import io.github.wytlight.buildmedic.core.GradleProperties
 import io.github.wytlight.buildmedic.core.Recommendation
 import io.github.wytlight.buildmedic.core.Source
+import io.github.wytlight.buildmedic.core.GradleRun
+import io.github.wytlight.buildmedic.core.SettingsSnapshot
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.datatransfer.StringSelection
@@ -86,7 +90,12 @@ private class MemoryTab(private val project: Project) {
         val dir = projectDir ?: return show { add(Ui.text("Open a Gradle project to see its memory settings.", muted = true)) }
         ApplicationManager.getApplication().executeOnPooledThread {
             val advice = MacMemory.now().run { ConfigAdvisor.advise(ConfigAdvisor.settings(dir), ramMb, studioMb, emulatorsMb, OomHistory.all()) }
-            ApplicationManager.getApplication().invokeLater { show { render(advice, dir) } }
+            PersonalSettings.record()
+            val history = PersonalSettings.all()
+            ApplicationManager.getApplication().invokeLater { show { render(advice, dir); add(Ui.text("Reading Gradle's logs…", muted = true)) } }
+            // Logs can be hundreds of MB, so the rest of the tab doesn't wait for them.
+            val runs = RecentRuns.read()
+            ApplicationManager.getApplication().invokeLater { show { render(advice, dir); history(history, runs) } }
         }
     }
 
@@ -131,6 +140,60 @@ private class MemoryTab(private val project: Project) {
         settingsList(a, dir)
     }
 
+    /** What you had before, and what Gradle ran with: your own gradle.properties isn't in Git, so this is the only record. */
+    private fun JPanel.history(snapshots: List<SettingsSnapshot>, runs: List<GradleRun>) {
+        add(section("Your earlier settings"))
+        val current = snapshots.lastOrNull()?.values.orEmpty()
+        // Newest first; each one was in use until the next.
+        val earlier = snapshots.zipWithNext().reversed().take(10)
+        add(Ui.Card(SETTLED).apply {
+            if (earlier.isEmpty()) add(Ui.text("BuildMedic keeps a dated copy each time the build settings in your own gradle.properties " +
+                "change, so you can go back. Nothing has changed since it started keeping them.", muted = true))
+            earlier.forEachIndexed { i, (was, next) ->
+                if (i > 0) add(Ui.divider())
+                add(Ui.text("${WHEN.format(was.at)} to ${WHEN.format(next.at)}", muted = true, small = true))
+                val changed = (was.values.keys + current.keys).filter { was.values[it] != current[it] }
+                changed.forEach { key ->
+                    val line = was.values[key]?.let { "$key=$it" } ?: "$key  (not set)"
+                    add(codeBox(line))
+                    if (key in was.values) add(Ui.row(copyLink(line)))
+                }
+            }
+        }.hoverable())
+
+        add(section("Earlier Gradle runs"))
+        add(Ui.text("From Gradle's own logs: the settings each Gradle daemon started with, the projects it built and how they went. " +
+            "Changing settings starts a new daemon, so this shows what was tried.", muted = true, small = true))
+        add(Ui.Card(SETTLED).apply {
+            if (runs.isEmpty()) add(Ui.text("No Gradle logs with builds in them.", muted = true))
+            runs.forEachIndexed { i, run ->
+                if (i > 0) add(Ui.divider())
+                val result = when {
+                    run.vanished -> "stopped mid-build"
+                    run.outOfMemory -> "ran out of memory"
+                    else -> listOfNotNull(run.succeeded.takeIf { it > 0 }?.let { "$it worked" }, run.failed.takeIf { it > 0 }?.let { "$it failed" })
+                        .joinToString(", ").ifEmpty { "no finished builds" }
+                }
+                val projects = run.projects.joinToString { Path.of(it).fileName.toString() }
+                add(Ui.text(listOfNotNull(run.started?.let(WHEN::format), projects, result).joinToString("  ·  "),
+                    bold = run.vanished || run.outOfMemory))
+                val line = "org.gradle.jvmargs=" + run.jvmOpts.joinToString(" ")
+                add(codeBox(line))
+                add(Ui.row(copyLink(line)))
+            }
+        }.hoverable())
+    }
+
+    private fun copyLink(line: String): JLabel {
+        lateinit var copy: JLabel
+        copy = Ui.link("Copy line", "Copy this line, then paste it into the file yourself") {
+            CopyPasteManager.getInstance().setContents(StringSelection(line))
+            copy.setLink("Copied")
+            Timer(1500) { copy.setLink("Copy line") }.apply { isRepeats = false; start() }
+        }
+        return copy
+    }
+
     /** One line, the memory bar, and a legend whose swatches explain themselves on hover. */
     private fun JPanel.summary(a: Advice) {
         val over = a.totalMb > a.ramMb
@@ -163,12 +226,7 @@ private class MemoryTab(private val project: Project) {
             add(codeBox(line))
             add(Ui.text("${r.action} to " + if (yours) "your gradle.properties · this Mac only" else "the project's gradle.properties · whole team",
                 muted = true, small = true))
-            lateinit var copy: JLabel
-            copy = Ui.link("Copy line", "Copy this line, then paste it into the file yourself") {
-                CopyPasteManager.getInstance().setContents(StringSelection(line))
-                copy.setLink("Copied")
-                Timer(1500) { copy.setLink("Copy line") }.apply { isRepeats = false; start() }
-            }
+            val copy = copyLink(line)
             val openFile = Ui.link("Open the file", file.toString()) { openGradleProperties(project, file, r.key) }
             foldable("why:${r.key}:${r.where}", r.why, emptyList(), leading = listOf(copy, openFile))
         }.hoverable()
@@ -231,6 +289,7 @@ private class MemoryTab(private val project: Project) {
     private fun section(title: String) = Ui.heading(title).apply { border = JBUI.Borders.emptyTop(10) }
 
     private companion object {
+        val WHEN: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM, HH:mm").withZone(ZoneId.systemDefault())
         val SUGGESTION: Color = JBColor(Color(0x4C8C5A), Color(0x5FA36E))
         val SETTLED: Color = JBColor(Color(0x9E9E9E), Color(0x6E6E6E))
         // Gradle, Metaspace, Kotlin, Studio, emulators, macOS and other apps: told apart by hue and lightness.

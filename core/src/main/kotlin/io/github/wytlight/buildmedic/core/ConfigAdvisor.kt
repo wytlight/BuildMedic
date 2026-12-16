@@ -67,6 +67,9 @@ object ConfigAdvisor {
         }
     }
 
+    /** Your own gradle.properties' values for [KEYS], and nothing else from that file. */
+    fun userValues(gradleUserHome: Path = GradleProperties.defaultUserHome()) = read(gradleUserHome.resolve("gradle.properties"))
+
     private fun read(file: Path): Map<String, String> {
         if (!Files.isRegularFile(file)) return emptyMap()
         val all = Properties().apply { Files.newBufferedReader(file).use(::load) }

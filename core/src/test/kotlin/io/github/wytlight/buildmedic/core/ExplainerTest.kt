@@ -187,4 +187,31 @@ class ExplainerTest {
             "2026-12-16T22:54:42.728+0530 [DEBUG] [org.gradle.launcher.daemon.server.exec.ExecuteBuild] The daemon has finished executing the build.\n")
         assertEquals(emptyList(), follow(log, alive = false))
     }
+
+    @Test fun `settings history keeps changes only, and never other keys`() {
+        val t = Instant.parse("2026-12-16T09:00:00Z")
+        val a = SettingsSnapshot(t, mapOf("org.gradle.jvmargs" to "-Xmx20g -XX:MaxMetaspaceSize=2g"))
+        val b = SettingsSnapshot(t.plusSeconds(60), mapOf("org.gradle.jvmargs" to "-Xmx16g"))
+        var h = SettingsHistory.add(emptyList(), a)
+        h = SettingsHistory.add(h, a.copy(at = t.plusSeconds(30))) // unchanged: not kept
+        h = SettingsHistory.add(h, b)
+        assertEquals(listOf(a, b), h)
+        assertEquals(h, SettingsHistory.decode(SettingsHistory.encode(h)))
+        val leaked = SettingsSnapshot(t, mapOf("org.gradle.jvmargs" to "-Xmx4g", "mavenCentralPassword" to "hunter2"))
+        assertTrue("hunter2" !in SettingsHistory.encode(listOf(leaked)))
+    }
+
+    @Test fun `a daemon log tells what it ran with and how it went`() {
+        val log = Files.createTempDirectory("daemon").resolve("daemon-22764.out.log") // named after the daemon's process id
+        Files.writeString(log, terminalOom)
+        val run = GradleRuns.read(log) { true }!!
+        assertEquals(Instant.parse("2026-12-16T17:24:41.232Z"), run.started)
+        assertEquals(listOf("-Xmx1g", "-Duser.language=en", "-Duser.variant").filterNot { it.startsWith("-Duser") }, run.jvmOpts)
+        assertEquals(listOf("/Users/dev/Projects/android-tool/testbed"), run.projects)
+        assertEquals(0 to 1, run.succeeded to run.failed)
+        assertEquals(false, run.vanished)
+        // Gone mid-build, with nothing after the build started.
+        Files.writeString(log, terminalOom.substringBefore("\nFAILURE") + "\n")
+        assertEquals(true, GradleRuns.read(log) { false }!!.vanished)
+    }
 }

@@ -22,7 +22,7 @@ private val LOG = Logger.getInstance("BuildMedic")
 /**
  * While Studio is open, follows Gradle's daemon logs so a build that fails outside Studio (the Terminal, an agent)
  * gets the same pop-up. Seen for real: every failure on a 940-module app came from the Terminal, and Studio saw none.
- * Studio's own builds land in the same logs; those are left to [MedicIssueChecker].
+ * Studio's own builds land in the same logs; those are left to [MedicIssueChecker]. Also keeps [PersonalSettings] current.
  */
 @Service(Service.Level.APP)
 class OutsideBuilds : Disposable {
@@ -36,6 +36,7 @@ class OutsideBuilds : Disposable {
     fun handledByStudio(projectDir: Path) { studio[projectDir] = Instant.now() }
 
     @Synchronized private fun poll() {
+        runCatching { PersonalSettings.record() }.onFailure { LOG.warn("BuildMedic couldn't keep a copy of your settings", it) }
         runCatching {
             val logs = DaemonLogs.all()
             // Logs already there when Studio opened are followed from their end: their old failures are history.
