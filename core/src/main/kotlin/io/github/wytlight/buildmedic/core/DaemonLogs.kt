@@ -9,8 +9,8 @@ import java.time.Instant
 /** Gradle daemon logs: ~/.gradle/daemon/<version>/daemon-<pid>.out.log. Each build in them starts with a `Build{id=..., currentDir=...}` line. */
 object DaemonLogs {
     private val BUILD = Regex("Build\\{id=[^,]+, currentDir=([^}]+)}")
-    private val ERRORS = listOf("java.lang.OutOfMemoryError", // not "OutOfMemoryError": the daemon logs its own -XX:+ExitOnOutOfMemoryError
-        "GC overhead limit exceeded", "garbage collector is thrashing",
+    // Not "OutOfMemoryError" alone: the daemon logs its own options, and -XX:+ExitOnOutOfMemoryError would match.
+    internal val ERRORS = listOf("java.lang.OutOfMemoryError", "GC overhead limit exceeded", "garbage collector is thrashing",
         "No space left on device", "Not enough memory to run compilation")
 
     fun all(gradleUserHome: Path = GradleProperties.defaultUserHome()): List<Path> =
@@ -52,4 +52,85 @@ object DaemonLogs {
 
     private fun list(dir: Path): List<Path> =
         if (Files.isDirectory(dir)) Files.list(dir).use { it.toList() } else emptyList()
+}
+
+/** A failed build seen in a daemon log. [text] is Gradle's failure report and error lines, for [Explainer]. */
+data class LoggedFailure(val buildId: String, val projectDir: String, val text: String, val jvmOpts: List<String>)
+
+/**
+ * Follows one daemon log as it grows and reports each failed build once: when Gradle prints its failure report, as
+ * soon as an out-of-memory error shows up (a daemon stuck collecting garbage may never finish), or when the daemon
+ * is gone mid-build. Sees every build, from the Terminal, an agent or Android Studio alike.
+ */
+class DaemonLogFollower(private val log: Path, startAtEnd: Boolean) {
+    private var offset = if (startAtEnd) Files.size(log) else 0L
+    private var partial = ""
+    private var id: String? = null
+    private var project = ""
+    private var failed = false
+    private var finished = false
+    private var reported = false
+    private val text = StringBuilder()
+
+    /**
+     * What the daemon was started with: the log's first line, "...started with following jvm opts: [-Xmx1g, ...]".
+     * Read on first use: a brand-new log can still be empty.
+     */
+    val jvmOpts: List<String> by lazy { runCatching {
+        Files.newBufferedReader(log).use { it.readLine() }?.let { JVM_OPTS.find(it) }?.groupValues?.get(1)?.split(", ")
+    }.getOrNull().orEmpty() }
+
+    /** New failures since the last call. [daemonAlive]: whether the daemon process still runs. */
+    fun poll(daemonAlive: Boolean): List<LoggedFailure> {
+        val out = mutableListOf<LoggedFailure>()
+        val size = runCatching { Files.size(log) }.getOrDefault(offset)
+        if (size < offset) offset = 0 // replaced
+        if (size > offset) {
+            // ponytail: a burst of more than 8 MB between polls is skipped to its end; only error lines matter there.
+            if (size - offset > MAX_READ) { offset = size - MAX_READ; partial = "" }
+            val bytes = RandomAccessFile(log.toFile(), "r").use { f ->
+                f.seek(offset); ByteArray((size - offset).toInt()).also(f::readFully)
+            }
+            offset = size
+            val lines = (partial + String(bytes, Charsets.UTF_8)).split('\n')
+            partial = lines.last()
+            lines.dropLast(1).forEach { feed(it, out) }
+        }
+        if (id != null && !finished && !reported && !daemonAlive) report(out, "Gradle build daemon disappeared unexpectedly")
+        return out
+    }
+
+    private fun feed(line: String, out: MutableList<LoggedFailure>) {
+        if ("Received command: Build{" in line) BUILD.find(line)?.let { m ->
+            id = m.groupValues[1]; project = m.groupValues[2]
+            failed = false; finished = false; reported = false; text.clear()
+            return
+        }
+        if (id == null) return
+        when {
+            line.startsWith("FAILURE: ") || line.startsWith("BUILD FAILED") || line.startsWith("CONFIGURE FAILED") -> failed = true
+            "The daemon has finished executing the build." in line -> {
+                finished = true
+                if (failed && !reported) report(out)
+                return
+            }
+        }
+        if ((failed || ERRORS.any { it in line }) && text.length < MAX_TEXT) text.append(line.take(500)).append('\n')
+        if (!reported && OOM.any { it in line }) report(out)
+    }
+
+    private fun report(out: MutableList<LoggedFailure>, prefix: String? = null) {
+        reported = true
+        out += LoggedFailure(id!!, project, listOfNotNull(prefix, text.toString().trim()).joinToString("\n"), jvmOpts)
+    }
+
+    private companion object {
+        val BUILD = Regex("Build\\{id=([^,]+), currentDir=([^}]+)}")
+        val JVM_OPTS = Regex("jvm opts: \\[(.*)]")
+        val ERRORS = DaemonLogs.ERRORS
+        // Not "Not enough memory to run compilation": the Kotlin daemon can fall back to compiling inside Gradle and succeed.
+        val OOM = listOf("java.lang.OutOfMemoryError", "GC overhead limit exceeded", "garbage collector is thrashing")
+        const val MAX_READ = 8L shl 20
+        const val MAX_TEXT = 20_000
+    }
 }

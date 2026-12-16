@@ -1,0 +1,26 @@
+2026-12-16T22:54:41.232+0530 [DEBUG] [org.gradle.launcher.daemon.bootstrap.DaemonMain] Assuming the daemon was started with following jvm opts: [-Xmx1g, -Dfile.encoding=UTF-8, -Duser.language=en, -Duser.variant]
+2026-12-16T22:54:41.319+0530 [INFO] [org.gradle.launcher.daemon.server.DefaultIncomingConnectionHandler] Received command: Build{id=9d84f7f3-8056-4ac1-b510-c99d94e0e028, currentDir=/Users/dev/Projects/android-tool/testbed}.
+2026-12-16T22:54:41.324+0530 [DEBUG] [org.gradle.launcher.daemon.server.exec.LogToClient] About to start relaying all logs to the client via the connection.
+2026-12-16T22:54:41.324+0530 [INFO] [org.gradle.launcher.daemon.server.exec.LogToClient] The client will now receive all logging from the daemon (pid: 22764). The daemon log file: /Users/dev/.gradle/daemon/8.13/daemon-22764.out.log
+2026-12-16T22:54:41.324+0530 [INFO] [org.gradle.launcher.daemon.server.exec.LogAndCheckHealth] Starting build in new daemon [memory: 1 GiB]
+2026-12-16T22:54:41.325+0530 [DEBUG] [org.gradle.launcher.daemon.server.exec.ExecuteBuild] The daemon has started executing the build.
+2026-12-16T22:54:41.325+0530 [DEBUG] [org.gradle.launcher.daemon.server.exec.ExecuteBuild] Executing build with daemon context: DefaultDaemonContext[uid=4bc0f5e0-c65e-486e-8a59-1abc58a1f459,javaHome=/Users/dev/Library/Java/JavaVirtualMachines/jbr-21.0.11/Contents/Home,javaVersion=21,javaVendor=JetBrains s.r.o.,daemonRegistryDir=/Users/dev/.gradle/daemon,pid=22764,idleTimeout=10800000,priority=NORMAL,applyInstrumentationAgent=true,nativeServicesMode=ENABLED,daemonOpts=-Xmx1g,-Dfile.encoding=UTF-8,-Duser.language=en,-Duser.variant]
+
+FAILURE: Build failed with an exception.
+
+* Where:
+Build file '/Users/dev/Projects/android-tool/testbed/build.gradle.kts' line: 6
+
+* What went wrong:
+Java heap space
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 2s
+2026-12-16T22:54:42.728+0530 [DEBUG] [org.gradle.launcher.daemon.server.exec.ExecuteBuild] The daemon has finished executing the build.
+2026-12-16T22:54:42.739+0530 [DEBUG] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] daemon is running. Sleeping until state changes.
+2026-12-16T22:54:42.739+0530 [DEBUG] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] Command execution: finished waiting for DaemonCommandExecution[command = Build{id=9d84f7f3-8056-4ac1-b510-c99d94e0e028, currentDir=/Users/dev/Projects/android-tool/testbed}, connection = DefaultDaemonConnection: socket connection from /127.0.0.1:50197 to /127.0.0.1:50198]. Result org.gradle.launcher.daemon.server.DaemonStateCoordinator@4c4c9fe4 with state Busy

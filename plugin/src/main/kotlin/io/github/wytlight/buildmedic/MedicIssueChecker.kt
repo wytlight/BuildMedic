@@ -3,6 +3,7 @@ package io.github.wytlight.buildmedic
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.service
 import com.intellij.util.messages.Topic
 import com.intellij.build.issue.BuildIssue
 import com.intellij.build.issue.BuildIssueQuickFix
@@ -43,53 +44,63 @@ class MedicIssueChecker : GradleIssueChecker {
     override fun check(issueData: GradleIssueData): BuildIssue? {
         val failure = FailureData(issueData)
         val projectDir = failure.projectDir ?: return null
+        service<OutsideBuilds>().handledByStudio(projectDir) // the log watcher leaves this one alone
         // The real error is often only in Gradle's log: the build itself just says the daemon went away.
         val text = listOf(failure.text, DaemonLogs.lastBuildErrors(projectDir)).filter { it.isNotEmpty() }.joinToString("\n")
-        val settings = ConfigAdvisor.settings(projectDir)
-        // Studio may not hand over the daemon's settings when it vanished; the files say what it was started with.
-        val jvmArgs = failure.jvmArguments.ifEmpty {
-            settings.firstOrNull { it.key == "org.gradle.jvmargs" }?.value?.split(Regex("\\s+")).orEmpty()
-        }
-        val dump = HeapDumps.recentGradleDump(projectDir)
-        val causes = Explainer.explain(text, jvmArgs, heapDump = dump).map { it.cause }
-        // Remember an out-of-memory failure: it's what lets the Memory settings tab suggest a higher limit. The pop-up
-        // then names the same numbers as that tab.
-        val (limits, current) = if (SystemInfo.isMac) MacMemory.now().run {
-            val now = ConfigAdvisor.advise(settings, ramMb, studioMb, emulatorsMb).limits
-            OomHistory.record(causes, Explainer.xmx(jvmArgs) ?: now.gradleXmxMb, now.kotlinXmxMb, projectDir)
-            ConfigAdvisor.advise(settings, ramMb, studioMb, emulatorsMb, OomHistory.all()).limits to now
-        } else null to null
-        val diagnoses = Explainer.explain(text, jvmArgs, limits, dump, current)
+        val diagnoses = diagnose(text, failure.jvmArguments, projectDir)
         LOG.info("BuildMedic: ${diagnoses.map { it.cause }} for failure chain:\n${text.take(4000)}")
         if (diagnoses.isEmpty()) return null
         // Studio syncs run a "phased build action"; builds say "Could not execute build".
         val retry = if (text.lineSequence().first().contains("phased", ignoreCase = true)) Retry.SYNC else Retry.BUILD
-        notify(diagnoses, projectDir, retry)
+        notifyFailure(diagnoses, projectDir, retry)
         return MedicIssue(diagnoses, projectDir)
     }
+}
 
-    /** The Build window entry is easy to miss (Studio selects its own raw error first), so also pop up the fix.
-     * At most two buttons: a third gets hidden under "More". */
-    private fun notify(diagnoses: List<Diagnosis>, projectDir: Path, retry: Retry) {
-        val project = ProjectManager.getInstance().openProjects.firstOrNull { it.basePath?.let(Path::of) == projectDir }
-        val first = diagnoses.first()
-        val also = diagnoses.drop(1).joinToString("") { "<br>Also: ${it.title}." }
-        val notification = NotificationGroupManager.getInstance().getNotificationGroup("BuildMedic")
-            .createNotification("BuildMedic: ${first.title}", first.fix + also, NotificationType.ERROR)
-        if (project != null) {
-            // Memory limits depend on each Mac, so the fix goes in the user's own file, not the team's.
-            first.settingKey?.let { key ->
-                notification.addAction(NotificationAction.createSimple("Open your gradle.properties") {
-                    openGradleProperties(project, GradleProperties.userFile(), key)
-                })
-            }
-            // Every cause but a full disk or a missing device is fixed, or finished off, by fresh daemons.
-            if (SystemInfo.isMac && diagnoses.any { it.cause != Cause.DISK_FULL && it.cause != Cause.NO_DEVICE }) { // stopping daemons uses ps (macOS only for now)
-                notification.addAction(NotificationAction.createSimpleExpiring("Stop daemons") { stopDaemons(project, retry) }) // the result pop-up takes over
-            }
-        }
-        notification.notify(project)
+/**
+ * Explains a failed build of [projectDir], and remembers an out-of-memory one: that's what lets the Memory settings tab
+ * suggest a higher limit, and the pop-up then names the same numbers as that tab. [buildJvmArgs]: the daemon's own.
+ */
+internal fun diagnose(text: String, buildJvmArgs: List<String>, projectDir: Path): List<Diagnosis> {
+    val settings = ConfigAdvisor.settings(projectDir)
+    // Studio may not hand over the daemon's settings when it vanished; the files say what it was started with.
+    val jvmArgs = buildJvmArgs.ifEmpty { settings.firstOrNull { it.key == "org.gradle.jvmargs" }?.value?.split(Regex("\\s+")).orEmpty() }
+    val dump = HeapDumps.recentGradleDump(projectDir)
+    val causes = Explainer.explain(text, jvmArgs, heapDump = dump).map { it.cause }
+    val (limits, current) = if (SystemInfo.isMac) MacMemory.now().run {
+        val now = ConfigAdvisor.advise(settings, ramMb, studioMb, emulatorsMb).limits
+        OomHistory.record(causes, Explainer.xmx(jvmArgs) ?: now.gradleXmxMb, now.kotlinXmxMb, projectDir)
+        ConfigAdvisor.advise(settings, ramMb, studioMb, emulatorsMb, OomHistory.all()).limits to now
+    } else null to null
+    return Explainer.explain(text, jvmArgs, limits, dump, current)
+}
+
+/**
+ * The Build window entry is easy to miss (Studio selects its own raw error first), so also pop up the fix. At most two
+ * buttons: a third gets hidden under "More". [retry] is null for a build that didn't come from Studio.
+ */
+internal fun notifyFailure(diagnoses: List<Diagnosis>, projectDir: Path, retry: Retry?) {
+    val project = ProjectManager.getInstance().openProjects.let { open ->
+        open.firstOrNull { it.basePath?.let(Path::of) == projectDir } ?: open.firstOrNull().takeIf { retry == null }
     }
+    val first = diagnoses.first()
+    val also = diagnoses.drop(1).joinToString("") { "<br>Also: ${it.title}." }
+    val where = if (retry == null) "A build outside Android Studio failed, in ${projectDir.fileName}.<br>" else ""
+    val notification = NotificationGroupManager.getInstance().getNotificationGroup("BuildMedic")
+        .createNotification("BuildMedic: ${first.title}", where + first.fix + also, NotificationType.ERROR)
+    if (project != null) {
+        // Memory limits depend on each Mac, so the fix goes in the user's own file, not the team's.
+        first.settingKey?.let { key ->
+            notification.addAction(NotificationAction.createSimple("Open your gradle.properties") {
+                openGradleProperties(project, GradleProperties.userFile(), key)
+            })
+        }
+        // Every cause but a full disk or a missing device is fixed, or finished off, by fresh daemons.
+        if (SystemInfo.isMac && diagnoses.any { it.cause != Cause.DISK_FULL && it.cause != Cause.NO_DEVICE }) { // stopping daemons uses ps (macOS only for now)
+            notification.addAction(NotificationAction.createSimpleExpiring("Stop daemons") { stopDaemons(project, retry) }) // the result pop-up takes over
+        }
+    }
+    notification.notify(project)
 }
 
 private class MedicIssue(diagnoses: List<Diagnosis>, projectDir: Path) : BuildIssue {

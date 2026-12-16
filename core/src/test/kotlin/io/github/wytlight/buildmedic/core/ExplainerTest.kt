@@ -147,4 +147,44 @@ class ExplainerTest {
         assertEquals("Caused by: java.lang.OutOfMemoryError: GC overhead limit exceeded",
             DaemonLogs.lastBuildErrors(java.nio.file.Path.of(app), home, now))
     }
+
+    // Real daemon log of a Terminal build that ran out of memory (testbed, 1 GB), paths made generic.
+    private val terminalOom = javaClass.getResource("/daemon-logs/terminal-oom.log")!!.readText()
+
+    private fun follow(log: java.nio.file.Path, alive: Boolean = true) = DaemonLogFollower(log, startAtEnd = false).poll(alive)
+
+    @Test fun `a failed Terminal build is reported once, with its settings, and explained`() {
+        val log = Files.createTempFile("daemon-22764", ".out.log")
+        val follower = DaemonLogFollower(log, startAtEnd = false)
+        Files.writeString(log, terminalOom.substringBefore("BUILD FAILED")) // mid-report: nothing yet
+        assertEquals(emptyList(), follower.poll(true))
+        Files.writeString(log, terminalOom)
+        val f = follower.poll(true).single()
+        assertEquals("/Users/dev/Projects/android-tool/testbed", f.projectDir)
+        assertEquals("-Xmx1g", f.jvmOpts.first())
+        assertEquals(listOf(GRADLE_HEAP), causes(f.text, f.jvmOpts))
+        assertEquals(emptyList(), follower.poll(true)) // once
+        // A log that was already there when Studio opened is only followed from its end.
+        assertEquals(emptyList(), DaemonLogFollower(log, startAtEnd = true).poll(true))
+    }
+
+    @Test fun `a daemon that vanishes mid-build, or gets stuck after running out, is reported`() {
+        val start = terminalOom.substringBefore("\nFAILURE")
+        val vanished = Files.createTempFile("daemon-1", ".out.log")
+        Files.writeString(vanished, start.replace("-Xmx1g", "-Xmx1g, -XX:+ExitOnOutOfMemoryError") + "\n")
+        assertEquals(emptyList(), follow(vanished, alive = true))
+        val gone = follow(vanished, alive = false).single()
+        assertEquals(listOf(GRADLE_HEAP), causes(gone.text, gone.jvmOpts)) // the flag hid it
+        // Seen for real: still running, collecting garbage, the build never finishes.
+        val stuck = Files.createTempFile("daemon-2", ".out.log")
+        Files.writeString(stuck, start + "\njava.lang.OutOfMemoryError: GC overhead limit exceeded\n")
+        assertEquals(listOf(GRADLE_HEAP), causes(follow(stuck).single().text))
+    }
+
+    @Test fun `a successful build is not reported`() {
+        val log = Files.createTempFile("daemon-3", ".out.log")
+        Files.writeString(log, terminalOom.substringBefore("\nFAILURE") + "\nBUILD SUCCESSFUL in 2s\n" +
+            "2026-12-16T22:54:42.728+0530 [DEBUG] [org.gradle.launcher.daemon.server.exec.ExecuteBuild] The daemon has finished executing the build.\n")
+        assertEquals(emptyList(), follow(log, alive = false))
+    }
 }

@@ -25,6 +25,7 @@
         <notificationGroup id="BuildMedic branch switch" displayType="BALLOON"/>
         <notificationGroup id="BuildMedic cleanup reminder" displayType="BALLOON"/>
         <postStartupActivity implementation="io.github.wytlight.buildmedic.CleanupReminder"/>
+        <postStartupActivity implementation="io.github.wytlight.buildmedic.OutsideBuildsStarter"/>
         <toolWindow id="BuildMedic" anchor="right" secondary="false"
                     icon="/icons/toolWindow.svg"
                     factoryClass="io.github.wytlight.buildmedic.BuildMedicToolWindowFactory"/>
