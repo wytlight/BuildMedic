@@ -21,7 +21,7 @@ private val LOG = Logger.getInstance("BuildMedic")
 
 /**
  * While Studio is open, follows Gradle's daemon logs so a build that fails outside Studio (the Terminal, an agent)
- * gets the same pop-up. Seen for real: every failure on a 940-module app came from the Terminal, and Studio saw none.
+ * gets the same pop-up. Seen for real: every failure on a very large app came from the Terminal, and Studio saw none.
  * Studio's own builds land in the same logs; those are left to [MedicIssueChecker]. Also keeps [PersonalSettings] current.
  */
 @Service(Service.Level.APP)

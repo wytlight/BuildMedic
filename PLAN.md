@@ -60,7 +60,7 @@ Each step ends with something you can try in Studio. Nothing is committed withou
 4. **Config advisor.** Config tab: effective values, which file won, risky combos, suggested heaps.
 5. **Disk cleanup.** Disk tab, one category at a time, biggest wins first (old Studio folders and apps, then Gradle caches, build folders, emulators, logs).
 6. **Cleanup reminder.**
-7. **Big-project test.** Android Studio Poet project with hundreds of modules, then teammates on the real project.
+7. **Big-project test.** Android Studio Poet project with hundreds of modules, then testers on a large real project.
 8. **Publish** to the JetBrains Marketplace (changelog and your go-ahead first).
 
 ## Step 1 result: which hooks fire (Studio 2026.1.4)
@@ -114,7 +114,7 @@ Kotlin daemon copies Gradle's jvmargs when `kotlin.daemon.jvmargs` is unset. Adv
 | Disk full | Small disk image (`hdiutil create -size 300m`), build into it: safe, no real disk filled |
 | Lock | Two builds at once from Studio and terminal with different JDKs |
 | Second daemon | Terminal build with a different `JAVA_HOME` from Studio's |
-| System out of RAM | Hard to force safely; rely on captured logs + teammates |
+| System out of RAM | Hard to force safely; rely on captured logs + testers |
 
 ## Step 5 decisions
 
@@ -145,7 +145,7 @@ Generated with `tools/bigproject.py` (our own stand-in for the archived Android 
 
 - New failure seen for real: on big projects Gradle stops its own daemon for GC thrashing before any `OutOfMemoryError`. In Studio only that line reaches the issue checker (the console warning above it doesn't), so the explainer now treats "garbage collector is thrashing" as Gradle out of memory. Kept as a fixture.
 - UI fixes from the test: the failure pop-up closes once "Stop daemons" is pressed (the result pop-up takes over); the Disk tab wraps all its text at any panel width (a form layout and a plain label both stopped the tab from narrowing).
-- Still to do: teammates on the real project.
+- Still to do: testers on a large real project.
 
 ## Step 8: publish (2026-12-12)
 
@@ -173,11 +173,11 @@ Generated with `tools/bigproject.py` (our own stand-in for the archived Android 
 - A binary `Info.plist` in /Applications broke a strict UTF-8 read and the scan hung silently. Metadata files are now read as raw bytes, and scan errors show in the Disk tab.
 - First real clean-up on the dev Mac: freed 1.8 GB (AndroidStudio2026.1.3 caches and logs, 34 stopped daemon logs) and moved 3 MB of old settings to the Trash.
 
-## 0.2.0: lessons from a real 940-module app (one release, phase by phase)
+## 0.2.0: lessons from a very large app (one release, phase by phase)
 
-Found on a 48 GB work Mac (details kept out of this public repo): Gradle 20 GB worked; 10 GB failed in D8 dex merging (`GC overhead limit exceeded`, only in the daemon log; the client said "Could not receive a message from the daemon"); 16 GB runs vanished silently because `-XX:+ExitOnOutOfMemoryError` was set. Builds ran from the Terminal, so BuildMedic saw none of them. Its Memory settings tab told the user to go from 20 GB down to 16 GB, cut Metaspace from 2 GB to 1 GB and wrote both `-Xms2g` and `-Xms6g` into one line. The user lost their earlier personal line (user-level gradle.properties isn't in Git).
+Found on a 48 GB Mac building an app with hundreds of modules: Gradle 20 GB worked; 10 GB failed in D8 dex merging (`GC overhead limit exceeded`, only in the daemon log; the client said "Could not receive a message from the daemon"); 16 GB runs vanished silently because `-XX:+ExitOnOutOfMemoryError` was set. Builds ran from the Terminal, so BuildMedic saw none of them. Its Memory settings tab told the user to go from 20 GB down to 16 GB, cut Metaspace from 2 GB to 1 GB and wrote both `-Xms2g` and `-Xms6g` into one line. The user lost their earlier personal line (user-level gradle.properties isn't in Git).
 
-0.1.1 has no other users yet, so everything ships together as 0.2.0, then gets tested on the work Mac.
+0.1.1 has no other users yet, so everything ships together as 0.2.0, then gets tested on a large real project.
 
 1. **Memory advice.** Warnings from the start ("Worth a look"); new numbers only with evidence. A limit is lowered when the total doesn't fit (over 85% of RAM), and raised only after a build ran out of memory at that limit (remembered app-wide, last 20), as far as still fits: the formula's number or 1.5x, whichever is higher. No fixed 16 GB ceiling for Gradle. An unset Kotlin limit is a warning, not a number (it copies Gradle's). The failure pop-up names the same limits as the tab, and the tab refreshes when a failure is recorded. Your own flags win over the project's by flag name (no `-Xms2g -Xms6g`); your Metaspace limit is kept. New "Worth a look": `ExitOnOutOfMemoryError` without `HeapDumpOnOutOfMemoryError` hides out-of-memory errors.
 2. **Failure explanations.** "Daemon disappeared" with `ExitOnOutOfMemoryError` set = out of memory. "Could not receive a message from the daemon" → read the daemon log for the real error. "No connected devices!" in one line. Wording for limits above the suggestion.
@@ -185,8 +185,8 @@ Found on a 48 GB work Mac (details kept out of this public repo): Gradle 20 GB w
 4. **Settings history.** Dated copies of the memory keys of the personal gradle.properties when they change (only `KEYS`, never other values), with Copy line: checked every 3 s while Studio is open (file date), kept app-wide, last 30. "Earlier Gradle runs": per daemon log, the start flags (first line: `jvm opts: [...]`, minus the locale and encoding flags Gradle adds), projects, builds that worked or failed (`BUILD SUCCESSFUL` / `BUILD FAILED`, `CONFIGURE ...` for syncs), out of memory, or stopped mid-build. Whole logs are read once per size, in the background, 10 newest.
 5. **Disk tab.** Each row: what it is (a Gradle version names its folders, `wrapper/dists` and `caches/<v>`), then "If you remove it: deleted for good / moved to the Trash. You lose: …". Projects using a Gradle version = the wrapper version of Studio's recent projects (`options/recentProjects.xml`, `$USER_HOME$` filled in, missing folders dropped), open projects, and folders the daemon logs show built in the last 30 days (catches Terminal-only projects). A version in use is never pre-ticked and shows "Used by N projects ▸", opening to each folder with Show in Finder. A version no known project uses says how BuildMedic looked, since a project it can't see may still need it. Old daemon logs no longer pre-ticked: they're the evidence for 2 and 4. Checked on this Mac: 8.13, 9.7.1 and 9.9.4 each matched to their projects, none ticked.
 6. **Running Gradle processes.** New "Gradle processes" tab, refreshed each time it's opened. Per Gradle daemon: version, memory in use and limit, process id, "Building <project> since …" or "Idle since …. Last built <project>" (from the log's last 8 MB: the last `Received command: Build{...}` with no "finished executing the build" after it), and every project in that stretch of log with Show in Finder. Gradle's log never says who asked for a build, so "Started by VS Code / Android Studio" appears only when the daemon runs on that app's own Java; otherwise nothing is guessed. Kotlin daemons listed separately as shared. Tick any, Stop Selected; a busy one still gets the "Stop All / Only the Idle Ones" question. Checked on this Mac: VS Code's Gradle and Kotlin daemons recognised as VS Code's.
-7. **Release 0.2.0**, then update and test on the work Mac. Built and checked: 69 tests pass; compatible with Studio 2026.1; against IntelliJ 2026.3.1 the only problem is the known `BranchChangeListener` false alarm (see 0.1.1). The 14 experimental-API notes are the Build window issue API, unchanged since 0.1.0. The zip holds only plugin-0.2.0.jar and core.jar, nothing private.
+7. **Release 0.2.0**, then update and test on a large real project. Built and checked: 69 tests pass; compatible with Studio 2026.1; against IntelliJ 2026.3.1 the only problem is the known `BranchChangeListener` false alarm (see 0.1.1). The 14 experimental-API notes are the Build window issue API, unchanged since 0.1.0. The zip holds only plugin-0.2.0.jar and core.jar, nothing private.
 
 ## 0.2.1
 
-Compared against the team's own manual disk-space guide: BuildMedic covered every Android and general step it can, except that the "Disk full" pop-up explained the failure without a way to the fix. It now has **Open the Disk tab**, which opens the tab and starts a scan, and the fix text names what the Disk tab finds. Checked in the sandbox: a sync forced to fail with "No space left on device" was diagnosed as Disk full by 0.2.1. Not covered, by design: Xcode and simulators, building only some modules, removing macOS apps.
+Compared against a typical manual disk-space checklist for mobile developers: BuildMedic covered every Android and general step it can, except that the "Disk full" pop-up explained the failure without a way to the fix. It now has **Open the Disk tab**, which opens the tab and starts a scan, and the fix text names what the Disk tab finds. Checked in the sandbox: a sync forced to fail with "No space left on device" was diagnosed as Disk full by 0.2.1. Not covered, by design: Xcode and simulators, building only some modules, removing macOS apps.

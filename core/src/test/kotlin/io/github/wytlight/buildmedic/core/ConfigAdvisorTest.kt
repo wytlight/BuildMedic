@@ -118,7 +118,7 @@ class ConfigAdvisorTest {
         assertEquals("These limits use almost all of your Mac's memory", a.findings.first().title)
     }
 
-    // Seen for real on a 48 GB Mac with a ~940-module app: 20 GB worked, 10 GB and 16 GB failed. 0.1.1 still said
+    // Seen for real on a 48 GB Mac with an app of hundreds of modules: 20 GB worked, 10 GB and 16 GB failed. 0.1.1 still said
     // "lower it to 16 GB", cut Metaspace to 1 GB and put both -Xms2g and -Xms6g in the line.
     private val bigApp = "org.gradle.jvmargs=-Xmx20g -XX:MaxMetaspaceSize=2g -Xms2g -XX:+UseParallelGC -Dkotlin.daemon.jvm.options=-XX:+UseParallelGC\n" +
         "kotlin.daemon.jvmargs=-Xmx4g\n"

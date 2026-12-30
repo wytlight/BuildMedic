@@ -284,7 +284,7 @@ object ConfigAdvisor {
         val free = (ramMb - OTHER_APPS_MB - studioHeapMb - emulatorsMb).coerceAtLeast(0)
         fun wholeGb(mb: Long, min: Long, max: Long) = (mb / 1024 * 1024).coerceIn(min, max)
         return Suggestion(
-            gradleXmxMb = wholeGb(free / 2, 2048, Long.MAX_VALUE), // no fixed ceiling: a 940-module app needed 20 GB
+            gradleXmxMb = wholeGb(free / 2, 2048, Long.MAX_VALUE), // no fixed ceiling: a very large app needed 20 GB
             kotlinXmxMb = wholeGb(free / 4, 1024, 8192),
             metaspaceMb = 1024,
         )

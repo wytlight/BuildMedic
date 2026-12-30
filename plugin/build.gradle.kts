@@ -49,7 +49,7 @@ intellijPlatform {
         }
         changeNotes = """
             <p>0.2.1: the "Disk full" pop-up has an Open the Disk tab button, which starts a scan.</p>
-            <p>0.2.0: lessons from a real 940-module app.</p>
+            <p>0.2.0: lessons from building a very large app.</p>
             <ul>
               <li>Memory settings suggests new limits only when they don't fit this Mac, or after a build ran out of
                 memory at that limit. No fixed 16 GB ceiling; your own flags and Metaspace limit are kept.</li>

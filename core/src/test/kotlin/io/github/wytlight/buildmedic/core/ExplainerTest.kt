@@ -100,7 +100,7 @@ class ExplainerTest {
         assertEquals(null, Explainer.xmx(listOf("-Xms1g")))
     }
 
-    // Seen for real on a 940-module app, 48 GB Mac, builds run from the Terminal.
+    // Seen for real on a very large app, 48 GB Mac, builds run from the Terminal.
 
     @Test fun `a vanished daemon with ExitOnOutOfMemoryError ran out of memory`() {
         val d = Explainer.explain("Gradle build daemon disappeared unexpectedly (it may have been killed or may have crashed)",
