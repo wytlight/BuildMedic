@@ -36,6 +36,8 @@ data class CleanupItem(
     val usedBy: List<Path> = emptyList(),
     /** Rows about the same thing (one emulator) share it, to be shown together in the order the scan gives them. */
     val group: String? = null,
+    /** Removed by running this instead of deleting [paths] (which give its size): for things a tool keeps track of. */
+    val run: List<String>? = null,
 )
 
 /** What the scan needs to know about this Mac. [studioApp] is the running Android Studio, never offered for removal. */
@@ -49,6 +51,10 @@ data class ScanEnv(
     val applicationsDirs: List<Path> = listOf(Path.of("/Applications"), home.resolve("Applications")),
     /** Project folders on this Mac, to tell which Gradle versions are in use. Called only when Gradle's folders are measured. */
     val knownProjects: () -> List<Path> = { emptyList() },
+    /** The Xcode app `xcode-select` points at, if any. Never offered for removal. */
+    val selectedXcode: Path? = null,
+    /** What `xcrun simctl list devices unavailable` prints. Called only when Xcode keeps simulators here. */
+    val unavailableSimulators: () -> String = { "" },
 )
 
 data class CleanResult(val deletedKb: Long, val trashedKb: Long, val failed: List<Path>)
@@ -65,6 +71,7 @@ object DiskCleanup {
             "Gradle versions and downloads" to ::gradleCaches,
             "build folders" to ::buildFolders,
             "emulators" to ::emulators,
+            "Xcode" to ::xcode,
         )
         return steps.withIndex().flatMap { (i, step) ->
             progress("Measuring ${step.first} (${i + 1} of ${steps.size})…")
@@ -349,6 +356,68 @@ object DiskCleanup {
         return listed + orphans
     }
 
+    // --- Xcode: ~/Library/Developer/{Xcode,CoreSimulator} and other Xcode apps. Nothing found without Xcode.
+
+    private fun xcodeDir(home: Path) = home.resolve("Library/Developer/Xcode")
+    private fun simulatorsDir(home: Path) = home.resolve("Library/Developer/CoreSimulator/Devices")
+    private fun deviceSupportDirs(home: Path) = children(xcodeDir(home)).filter { it.name.endsWith(" DeviceSupport") && it.isDirectory() }
+
+    private fun xcode(env: ScanEnv): List<CleanupItem> {
+        val derived = children(xcodeDir(env.home).resolve("DerivedData")).filter { it.isDirectory() && !Files.isSymbolicLink(it) }
+        // Xcode notes each project's folder in info.plist; command-line builds and shared caches have none, so they stay.
+        val (gone, rest) = derived.partition { d ->
+            Regex("<key>WorkspacePath</key>\\s*<string>([^<]+)</string>").find(readLoosely(d.resolve("info.plist")))
+                ?.groupValues?.get(1)?.let { Files.notExists(Path.of(it)) } == true // a folder macOS won't let us see counts as there
+        }
+        val running = "A build running in Xcode or the Terminal fails, so close Xcode first."
+        val build = listOfNotNull(
+            gone.takeIf { it.isNotEmpty() }?.let {
+                item("Xcode", "Xcode build data for ${it.size} ${if (it.size == 1) "project" else "projects"} that no longer exist", it,
+                    "Build output Xcode keeps per project (DerivedData). These projects' folders are gone, so nothing uses it.",
+                    "Nothing: Xcode rebuilds it if the project comes back. $running", Disposal.DELETE, recommended = true)
+            },
+            rest.takeIf { it.isNotEmpty() }?.let {
+                item("Xcode", "Xcode build data, other projects (${it.size} ${if (it.size == 1) "folder" else "folders"})", it,
+                    "Build output and caches Xcode keeps per project (DerivedData). Safe to remove; Xcode rebuilds it.",
+                    "Each project's next Xcode build starts from scratch, so it's slow. $running", Disposal.DELETE, recommended = false)
+            },
+        )
+        val cutoff = Instant.now().minus(Duration.ofDays(90))
+        val support = deviceSupportDirs(env.home).flatMap { kind -> children(kind).filter { it.isDirectory() }.map { kind to it } }
+            .map { (kind, dir) ->
+                val used = lastUsed(listOf(dir))
+                item("Xcode", "${kind.name}: ${dir.name}", listOf(dir),
+                    "Debugging symbols Xcode copied from a device running this version, to debug apps on it.",
+                    "If you debug on a device with this version again, Xcode copies them again while it's connected (a few minutes).",
+                    Disposal.DELETE, recommended = used != null && used < cutoff)
+            }
+        val sims = if (!Files.isDirectory(simulatorsDir(env.home))) emptyList() else
+            unavailableSimulators(env.unavailableSimulators()).map { simulatorsDir(env.home).resolve(it) }.filter { it.isDirectory() }
+        val simItem = sims.takeIf { it.isNotEmpty() }?.let {
+            item("Xcode", "${it.size} ${if (it.size == 1) "simulator" else "simulators"} Xcode can no longer start", it,
+                "Simulators for an iOS version that's no longer installed. Removed with Xcode's own `simctl delete unavailable`.",
+                "Nothing you can use: their apps and data, on a version you can't run.", Disposal.DELETE, recommended = true)
+                .copy(run = listOf("xcrun", "simctl", "delete", "unavailable"))
+        }
+        val apps = env.applicationsDirs.flatMap(::children)
+            .filter { it.name.endsWith(".app") && it != env.selectedXcode && isXcodeApp(it) && !isRunning(it) }
+            .map { app ->
+                item("Xcode", app.name, listOf(app),
+                    "Another Xcode app; the one in use is ${env.selectedXcode?.name ?: "a different one"}. Remove only if you no longer use it.",
+                    "The app itself, with the iOS versions and simulators that came with it.", Disposal.TRASH, recommended = false)
+            }
+        return build + support + listOfNotNull(simItem) + apps
+    }
+
+    /** The ids in `xcrun simctl list devices unavailable` output: "iPhone 14 (UDID) (Shutdown) (unavailable, ...)". */
+    fun unavailableSimulators(listing: String): List<String> =
+        Regex("\\(([0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})\\)").findAll(listing).map { it.groupValues[1] }.toList()
+
+    private fun isXcodeApp(app: Path) = readLoosely(app.resolve("Contents/Info.plist")).contains("com.apple.dt.Xcode")
+
+    private fun isRunning(app: Path) = ProcessHandle.allProcesses()
+        .anyMatch { it.info().command().orElse("").startsWith("$app/") }
+
     private fun displayName(avd: Path) =
         Regex("(?m)^avd.ini.displayname=(.+)$").find(readLoosely(avd.resolve("config.ini")))?.groupValues?.get(1)?.trim()
 
@@ -384,7 +453,16 @@ object DiskCleanup {
         var deleted = 0L
         var trashed = 0L
         val failed = mutableListOf<Path>()
-        for (item in items) for (path in item.paths) {
+        for (item in items) {
+            val run = item.run ?: continue
+            val ok = item.paths.all { isSafe(it, env) } && runCatching {
+                val p = ProcessBuilder(run).redirectErrorStream(true).start()
+                p.inputStream.readAllBytes()
+                p.waitFor(5, TimeUnit.MINUTES) && p.exitValue() == 0
+            }.getOrDefault(false)
+            if (ok) deleted += item.sizeKb else failed += item.paths
+        }
+        for (item in items.filter { it.run == null }) for (path in item.paths) {
             val kb = sizeKb(listOf(path))
             val ok = isSafe(path, env) && when (item.disposal) {
                 Disposal.DELETE -> deleteTree(path)
@@ -399,13 +477,14 @@ object DiskCleanup {
         return CleanResult(deleted, trashed, failed)
     }
 
-    /** Only inside the folders the scan looks at, never the folder itself, never a link, never the running Studio. */
+    /** Only inside the folders the scan looks at, never the folder itself, never a link, never the running Studio or Xcode in use. */
     fun isSafe(path: Path, env: ScanEnv): Boolean {
         val p = path.normalize()
-        if (!p.isAbsolute || Files.isSymbolicLink(p) || p == env.studioApp) return false
+        if (!p.isAbsolute || Files.isSymbolicLink(p) || p == env.studioApp || p == env.selectedXcode) return false
         val gradle = env.home.resolve(".gradle")
         val roots = googleDirs(env.home) + env.applicationsDirs +
-            listOf(gradle.resolve("daemon"), gradle.resolve("caches"), gradle.resolve("wrapper/dists"), avdRoot(env.home))
+            listOf(gradle.resolve("daemon"), gradle.resolve("caches"), gradle.resolve("wrapper/dists"), avdRoot(env.home),
+                xcodeDir(env.home).resolve("DerivedData"), simulatorsDir(env.home)) + deviceSupportDirs(env.home)
         val inRoot = roots.any { p.startsWith(it) && p != it }
         // An emulator started after the scan: nothing of it goes while it runs.
         val avds = avdRoot(env.home)

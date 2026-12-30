@@ -208,4 +208,10 @@ Compared against a typical manual disk-space checklist for mobile developers: Bu
 3. **Biggest folders in ~/Library**, read-only, with Show in Finder.
    At the end of the Disk tab, "Biggest folders in Library (look only)": up to 10 folders of 1 GB or more, biggest first, each with Show in Finder. Only Developer, Caches, Application Support, Android and Logs are measured, one level down (`du -k -d 1`), skipping Contacts' folders (`-I AddressBook -I CallHistoryDB`): other apps' containers, Mail and Messages are left out so measuring never brings up a macOS permission prompt. None appeared in the sandbox.
 4. **Xcode**, only when installed: DerivedData, iOS DeviceSupport, unavailable simulators, other Xcode apps.
+   A new "Xcode" category in the Disk tab:
+   - DerivedData folders whose project (WorkspacePath in their info.plist) is confirmed gone: deleted, ticked. A project macOS won't let Studio check (Documents, Desktop, Downloads) counts as still there. All other DerivedData (command-line builds, shared caches): one unticked row. Both say a running build fails, so close Xcode first.
+   - Each `* DeviceSupport` version: deleted; ticked when unchanged for 90 days.
+   - Simulators Xcode can no longer start (`xcrun simctl list devices unavailable`): one ticked row, removed with `xcrun simctl delete unavailable`, not by deleting files (a new `run` field on a cleanup item). Only asked when `xcode-select` points at an Xcode app, so a Mac with only Apple's command-line tools never gets an install prompt.
+   - Other Xcode apps: Trash, unticked; never the one `xcode-select` points at, nor a running one.
+   Checked read-only on this Mac: 18.5 GB of build data for 5 moved projects (ticked), 12.3 GB for the rest, 5.7 GB of recent device support (unticked); no unavailable simulators or other Xcode apps.
 5. **Reminder after Xcode updates.**

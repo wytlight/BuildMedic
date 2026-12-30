@@ -45,7 +45,7 @@ import javax.swing.Scrollable
 
 private val LOG = com.intellij.openapi.diagnostic.Logger.getInstance("BuildMedic")
 
-fun scanEnv(project: Project, home: Path = Path.of(System.getProperty("user.home"))) = ScanEnv(
+fun scanEnv(project: Project, home: Path = Path.of(System.getProperty("user.home"))) = selectedXcode().let { xcode -> ScanEnv(
     home = home,
     projectDir = project.basePath?.let(Path::of),
     studioApp = Path.of(PathManager.getHomePath()).parent, // ".../Android Studio.app/Contents" -> the app
@@ -57,7 +57,20 @@ fun scanEnv(project: Project, home: Path = Path.of(System.getProperty("user.home
             ProjectManager.getInstance().openProjects.mapNotNull { it.basePath?.let(Path::of) } +
             DaemonLogs.builtProjects().filter { Files.isDirectory(it) }
     },
-)
+    selectedXcode = xcode,
+    // Only with Xcode itself: without it, xcrun offers to install Apple's command-line tools.
+    unavailableSimulators = { if (xcode != null) output("xcrun", "simctl", "list", "devices", "unavailable") else "" },
+) }
+
+private fun output(vararg cmd: String): String = runCatching {
+    val p = ProcessBuilder(*cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    p.inputStream.bufferedReader().readText().also { p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS) }
+}.getOrDefault("")
+
+/** The Xcode app `xcode-select` points at; null without Xcode (Apple's command-line tools alone don't count). */
+private fun selectedXcode(): Path? = output("xcode-select", "-p").trim().let { dev ->
+    if (!dev.contains(".app/")) null else Path.of(dev.substringBefore(".app/") + ".app").takeIf { Files.isDirectory(it) }
+}
 
 /**
  * adb from the Android SDK. ponytail: ANDROID_HOME, ANDROID_SDK_ROOT or the default SDK folder only; ask Studio for its SDK

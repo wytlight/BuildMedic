@@ -207,4 +207,50 @@ class DiskCleanupTest {
         val found = DiskCleanup.biggestLibraryFolders(home, minKb = 100)
         assertEquals(listOf(lib.resolve("Developer/Xcode"), lib.resolve("Caches/Gradle-ish")), found.map { it.first })
     }
+
+    @Test fun `Xcode build data for a vanished project is ticked, the rest is not`() {
+        val derived = home.resolve("Library/Developer/Xcode/DerivedData")
+        val alive = project.resolve("App.xcodeproj").createDirectories()
+        fun plist(ws: Path) = "<plist><dict><key>WorkspacePath</key>\n<string>$ws</string></dict></plist>"
+        file(derived.resolve("Gone-abc/info.plist"), plist(home.resolve("Projects/old/Old.xcodeproj")))
+        file(derived.resolve("Gone-abc/Build/out"))
+        file(derived.resolve("App-def/info.plist"), plist(alive))
+        file(derived.resolve("ModuleCache.noindex/m"))
+        val xcode = scan().filter { it.category == "Xcode" }
+        val gone = xcode.single { it.recommended }
+        assertEquals(listOf(derived.resolve("Gone-abc")), gone.paths)
+        assertEquals(setOf(derived.resolve("App-def"), derived.resolve("ModuleCache.noindex")), xcode.single { !it.recommended }.paths.toSet())
+        assertTrue(xcode.all { it.disposal == Disposal.DELETE && it.paths.all { p -> DiskCleanup.isSafe(p, env) } })
+    }
+
+    @Test fun `device support older than 90 days is ticked, recent is not`() {
+        val support = home.resolve("Library/Developer/Xcode/iOS DeviceSupport")
+        file(support.resolve("iPhone15,4 17.0 (21A1)/Symbols/x"))
+        file(support.resolve("iPhone15,4 26.4.2 (23E261)/Symbols/x"))
+        val old = support.resolve("iPhone15,4 17.0 (21A1)")
+        val past = FileTime.from(Instant.now().minus(Duration.ofDays(200)))
+        listOf(old, old.resolve("Symbols"), old.resolve("Symbols/x")).forEach { Files.setLastModifiedTime(it, past) }
+        val rows = scan().filter { it.title.startsWith("iOS DeviceSupport") }.associate { it.paths.single().name to it.recommended }
+        assertEquals(mapOf("iPhone15,4 17.0 (21A1)" to true, "iPhone15,4 26.4.2 (23E261)" to false), rows)
+    }
+
+    @Test fun `unavailable simulators go through simctl, and other Xcode apps never include the one in use`() {
+        val udid = "0F1E2D3C-4B5A-6978-8695-A4B3C2D1E0F9"
+        file(home.resolve("Library/Developer/CoreSimulator/Devices/$udid/data/x"))
+        val listing = "== Devices ==\n-- Unavailable: com.apple.CoreSimulator.SimRuntime.iOS-17-0 --\n    iPhone 14 ($udid) (Shutdown) (unavailable, runtime profile not found)\n"
+        fun xcodeApp(name: String) = apps.resolve(name).also { file(it.resolve("Contents/Info.plist"), "<string>com.apple.dt.Xcode</string>") }
+        val inUse = xcodeApp("Xcode.app")
+        xcodeApp("Xcode-15.4.app")
+        val e = env.copy(selectedXcode = inUse, unavailableSimulators = { listing })
+        val xcode = DiskCleanup.scan(e).filter { it.category == "Xcode" }
+        val sims = xcode.single { it.run != null }
+        assertEquals(listOf("xcrun", "simctl", "delete", "unavailable"), sims.run)
+        assertTrue(sims.recommended)
+        assertEquals(listOf("Xcode-15.4.app"), xcode.filter { it.title.endsWith(".app") }.map { it.title })
+        assertFalse(DiskCleanup.isSafe(inUse, e))
+        // Cleaning runs the command rather than deleting the folder itself.
+        val r = DiskCleanup.clean(listOf(sims.copy(run = listOf("true"))), e) { false }
+        assertEquals(sims.sizeKb, r.deletedKb)
+        assertTrue(sims.paths.single().exists())
+    }
 }
