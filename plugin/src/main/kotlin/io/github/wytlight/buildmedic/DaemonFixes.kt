@@ -32,6 +32,14 @@ private fun daemons(n: Int) = if (n == 1) "1 daemon" else "$n daemons"
 
 private fun gb(mb: Long) = if (mb >= 1024) "%.1f GB".format(mb / 1024.0) else "$mb MB"
 
+/** Asks first, then stops the Gradle and Kotlin daemons: the Memory tab's link and the Tools menu item. */
+fun confirmAndStopDaemons(project: Project) {
+    val ok = Messages.showOkCancelDialog(project,
+        "Stop the Gradle and Kotlin daemons now?\n\nA build that's running will fail. The next build starts a bit slower while new daemons warm up.",
+        "BuildMedic: Stop Daemons?", "Stop Daemons", "Cancel", Messages.getQuestionIcon())
+    if (ok == Messages.OK) stopDaemons(project, retry = null)
+}
+
 /**
  * Stops this user's Gradle and Kotlin daemons (only those in [only], if given) in the background, then reports what
  * happened and calls [then] on the UI thread.

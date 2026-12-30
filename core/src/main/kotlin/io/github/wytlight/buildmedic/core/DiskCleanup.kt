@@ -282,7 +282,8 @@ object DiskCleanup {
         return listOfNotNull(abs, rel).map { it.normalize() }.firstOrNull { it.startsWith(avdRoot(home)) && it.isDirectory() }
     }
 
-    private fun emulators(env: ScanEnv): List<CleanupItem> {
+    /** Every emulator that is not running, its rows together (shared [CleanupItem.group]), then leftover folders. */
+    fun emulators(env: ScanEnv): List<CleanupItem> {
         val root = avdRoot(env.home)
         val entries = children(root)
         val inis = entries.filter { it.name.endsWith(".ini") && Files.isRegularFile(it) }.associateWith { avdFolder(it, env.home) }
@@ -310,7 +311,7 @@ object DiskCleanup {
                     item("Emulators", "$title: wipe data", it,
                         "Signs the emulator out of Google and removes its installed apps, their data and its snapshots: the " +
                             "same as Device Manager's Wipe Data. The emulator stays in Device Manager and starts like a new phone. " +
-                            "If its own storage is full, try Clear app caches below while it runs first.",
+                            "If its own storage is full, try Clear app caches while it runs first.",
                         "The Google sign-in, the apps on this emulator and their data.", Disposal.TRASH, recommended = false)
                 },
                 item("Emulators", title, listOf(dir, ini),

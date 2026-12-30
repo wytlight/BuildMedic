@@ -20,6 +20,7 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import io.github.wytlight.buildmedic.Ui.setLink
 import io.github.wytlight.buildmedic.core.CleanupItem
+import io.github.wytlight.buildmedic.core.CleanResult
 import io.github.wytlight.buildmedic.core.ConfigAdvisor.gb
 import io.github.wytlight.buildmedic.core.DaemonLogs
 import io.github.wytlight.buildmedic.core.Emulators
@@ -62,9 +63,45 @@ fun scanEnv(project: Project, home: Path = Path.of(System.getProperty("user.home
  * adb from the Android SDK. ponytail: ANDROID_HOME, ANDROID_SDK_ROOT or the default SDK folder only; ask Studio for its SDK
  * path when someone keeps theirs elsewhere.
  */
-private fun adb(): Path? = listOfNotNull(System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT"),
+internal fun adb(): Path? = listOfNotNull(System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT"),
     "${System.getProperty("user.home")}/Library/Android/sdk")
     .map { Path.of(it, "platform-tools", "adb") }.firstOrNull { Files.isExecutable(it) }
+
+private fun storage(e: RunningEmulator) = "${e.name}  —  ${gb(e.freeKb / 1024)} free of ${gb(e.totalKb / 1024)}"
+
+/** A running emulator's own storage, with a link that clears its app caches. Shared by the Disk and Emulators tabs. */
+internal fun runningRow(e: RunningEmulator): JPanel {
+    val label = Ui.text(storage(e))
+    lateinit var clear: javax.swing.JLabel
+    clear = Ui.link("Clear app caches", "Android's own cache trim, as when storage runs low; nothing else is removed") {
+        val adb = adb() ?: return@link
+        clear.isEnabled = false
+        ApplicationManager.getApplication().executeOnPooledThread {
+            Emulators.clearCaches(adb, e.serial)
+            val after = Emulators.running(adb).firstOrNull { it.serial == e.serial }
+            ApplicationManager.getApplication().invokeLater {
+                label.text = after?.let { "${storage(it)}. Freed ${gb((it.freeKb - e.freeKb).coerceAtLeast(0) / 1024)}." }
+                    ?: "${e.name}: it stopped before BuildMedic could check."
+            }
+        }
+    }
+    return Ui.textAndLink(label, clear)
+}
+
+internal fun moveToTrash(file: java.io.File) =
+    Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.MOVE_TO_TRASH) && Desktop.getDesktop().moveToTrash(file)
+
+/** What a cleanup did, for its notification. */
+internal fun describe(r: CleanResult) = buildString {
+    if (r.deletedKb > 0) append("Freed ${gb(r.deletedKb / 1024)}. ")
+    if (r.trashedKb > 0) append("Moved ${gb(r.trashedKb / 1024)} to the Trash; empty the Trash to free that space. ")
+    if (r.failed.isNotEmpty()) append("${r.failed.size} ${if (r.failed.size == 1) "item" else "items"} could not be removed and were left alone.")
+}.ifBlank { "Nothing was removed." }
+
+internal fun notifyCleanup(project: Project, r: CleanResult) =
+    NotificationGroupManager.getInstance().getNotificationGroup("BuildMedic")
+        .createNotification("BuildMedic: disk cleanup", describe(r), if (r.failed.isEmpty()) NotificationType.INFORMATION else NotificationType.WARNING)
+        .notify(project)
 
 /** The "Disk" tab: what can be removed, its size and cost, and nothing goes without confirmation. */
 class DiskTab(private val project: Project) {
@@ -215,26 +252,6 @@ class DiskTab(private val project: Project) {
         return JPanel(VerticalLayout(Ui.gap(2))).apply { isOpaque = false; add(toggle); add(list) }
     }
 
-    private fun storage(e: RunningEmulator) = "${e.name}  —  ${gb(e.freeKb / 1024)} free of ${gb(e.totalKb / 1024)}"
-
-    private fun runningRow(e: RunningEmulator): JPanel {
-        val label = Ui.text(storage(e))
-        lateinit var clear: javax.swing.JLabel
-        clear = Ui.link("Clear app caches", "Android's own cache trim, as when storage runs low; nothing else is removed") {
-            val adb = adb() ?: return@link
-            clear.isEnabled = false
-            ApplicationManager.getApplication().executeOnPooledThread {
-                Emulators.clearCaches(adb, e.serial)
-                val after = Emulators.running(adb).firstOrNull { it.serial == e.serial }
-                ApplicationManager.getApplication().invokeLater {
-                    label.text = after?.let { "${storage(it)}. Freed ${gb((it.freeKb - e.freeKb).coerceAtLeast(0) / 1024)}." }
-                        ?: "${e.name}: it stopped before BuildMedic could check."
-                }
-            }
-        }
-        return Ui.textAndLink(label, clear)
-    }
-
     private fun overlaps(a: CleanupItem, b: CleanupItem) = a.paths.any { p -> b.paths.any { q -> p.startsWith(q) || q.startsWith(p) } }
 
     private fun selected() = boxes.filter { it.second.isSelected }.map { it.first }
@@ -302,16 +319,7 @@ class DiskTab(private val project: Project) {
                     Daemons.stop(daemons)
                 }
                 indicator.text = "Removing…"
-                val r = DiskCleanup.clean(items, env()) { file ->
-                    Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.MOVE_TO_TRASH) &&
-                        Desktop.getDesktop().moveToTrash(file)
-                }
-                val text = buildString {
-                    if (r.deletedKb > 0) append("Freed ${gb(r.deletedKb / 1024)}. ")
-                    if (r.trashedKb > 0) append("Moved ${gb(r.trashedKb / 1024)} to the Trash; empty the Trash to free that space. ")
-                    if (r.failed.isNotEmpty()) append("${r.failed.size} ${if (r.failed.size == 1) "item" else "items"} could not be removed and were left alone.")
-                }
-                notify(text.ifBlank { "Nothing was removed." }, if (r.failed.isEmpty()) NotificationType.INFORMATION else NotificationType.WARNING)
+                notifyCleanup(project, DiskCleanup.clean(items, env(), ::moveToTrash))
                 ApplicationManager.getApplication().invokeLater { scan() }
             }
         }.queue()

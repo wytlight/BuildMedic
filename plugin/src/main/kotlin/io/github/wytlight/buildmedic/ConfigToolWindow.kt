@@ -4,7 +4,6 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.newvfs.BulkFileListener
@@ -38,7 +37,7 @@ import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.Timer
 
-/** The "BuildMedic" side panel: the Memory settings tab, the Disk tab, then the Gradle processes tab. */
+/** The "BuildMedic" side panel: the Memory settings, Disk, Gradle processes and Emulators tabs. */
 class BuildMedicToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
         val factory = ContentFactory.getInstance()
@@ -51,13 +50,12 @@ class BuildMedicToolWindowFactory : ToolWindowFactory, DumbAware {
             preferredFocusableComponent = memory.focusTarget // without focus, Studio never shows the panel's button as selected
         })
         toolWindow.contentManager.addContent(factory.createContent(DiskTab(project).component, "Disk", false))
-        val processes = ProcessesTab(project)
-        val processesContent = factory.createContent(processes.component, "Gradle processes", false)
-        toolWindow.contentManager.addContent(processesContent)
-        // Processes come and go, so look again each time the tab is opened.
+        toolWindow.contentManager.addContent(factory.createContent(ProcessesTab(project).component, "Gradle processes", false))
+        toolWindow.contentManager.addContent(factory.createContent(EmulatorsTab(project).component, "Emulators", false))
+        // Processes and emulators come and go, so those tabs look again each time they're opened.
         toolWindow.contentManager.addContentManagerListener(object : com.intellij.ui.content.ContentManagerListener {
             override fun selectionChanged(event: com.intellij.ui.content.ContentManagerEvent) {
-                if (event.content == processesContent && event.operation == com.intellij.ui.content.ContentManagerEvent.ContentOperation.add) processes.refresh()
+                if (event.operation == com.intellij.ui.content.ContentManagerEvent.ContentOperation.add) refreshOf(event.content.component)?.run()
             }
         })
         memory.refresh()
@@ -139,10 +137,7 @@ private class MemoryTab(private val project: Project) {
         add(Ui.text("After changing anything, stop the daemons so the new limits apply.", muted = true))
         add(Ui.row(Ui.dangerLink("Stop Gradle and Kotlin daemons…",
             "Ends the background Gradle and Kotlin processes. A running build fails, and the next one starts slower.") {
-            val ok = Messages.showOkCancelDialog(project,
-                "Stop the Gradle and Kotlin daemons now?\n\nA build that's running will fail. The next build starts a bit slower while new daemons warm up.",
-                "BuildMedic: Stop Daemons?", "Stop Daemons", "Cancel", Messages.getQuestionIcon())
-            if (ok == Messages.OK) stopDaemons(project, retry = null)
+            confirmAndStopDaemons(project)
         }))
 
         add(section("Where each setting comes from"))

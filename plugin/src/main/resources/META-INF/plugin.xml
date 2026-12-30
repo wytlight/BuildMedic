@@ -29,11 +29,34 @@
         <toolWindow id="BuildMedic" anchor="right" secondary="false"
                     icon="/icons/toolWindow.svg"
                     factoryClass="io.github.wytlight.buildmedic.BuildMedicToolWindowFactory"/>
+        <statusBarWidgetFactory id="BuildMedic.FreeDisk" implementation="io.github.wytlight.buildmedic.FreeDiskWidgetFactory"/>
     </extensions>
     <extensions defaultExtensionNs="org.jetbrains.plugins.gradle">
         <!-- order="first": JetBrains' own out-of-memory checker would otherwise answer before us. -->
         <issueChecker implementation="io.github.wytlight.buildmedic.MedicIssueChecker" order="first"/>
     </extensions>
+    <actions>
+        <!-- No default keyboard shortcuts: people choose their own in Settings | Keymap. -->
+        <group id="BuildMedic.Menu" text="BuildMedic" popup="true">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <action id="BuildMedic.FreeDiskSpace" class="io.github.wytlight.buildmedic.FreeDiskSpaceAction"
+                    text="Free Disk Space…" description="Opens BuildMedic's Disk tab and measures what can be cleaned up">
+                <synonym text="BuildMedic: Free Disk Space"/>
+            </action>
+            <action id="BuildMedic.StopDaemons" class="io.github.wytlight.buildmedic.StopDaemonsAction"
+                    text="Stop Gradle and Kotlin Daemons…" description="Stops the background Gradle and Kotlin processes, after asking">
+                <synonym text="BuildMedic: Stop Daemons"/>
+            </action>
+            <action id="BuildMedic.ShowGradleProcesses" class="io.github.wytlight.buildmedic.ShowGradleProcessesAction"
+                    text="Show Gradle Processes" description="Opens BuildMedic's Gradle processes tab">
+                <synonym text="BuildMedic: Gradle Processes"/>
+            </action>
+            <action id="BuildMedic.ShowEmulators" class="io.github.wytlight.buildmedic.ShowEmulatorsAction"
+                    text="Show Emulators" description="Opens BuildMedic's Emulators tab: snapshots, wipe data and app caches">
+                <synonym text="BuildMedic: Emulators"/>
+            </action>
+        </group>
+    </actions>
     <projectListeners>
         <listener class="io.github.wytlight.buildmedic.BranchSwitchListener"
                   topic="com.intellij.openapi.vcs.BranchChangeListener"/>

@@ -10,7 +10,6 @@ import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
-import com.intellij.openapi.wm.ToolWindowManager
 import io.github.wytlight.buildmedic.core.ConfigAdvisor.gb
 import io.github.wytlight.buildmedic.core.DiskCleanup
 import io.github.wytlight.buildmedic.core.Reminder
@@ -51,16 +50,5 @@ class CleanupReminder : ProjectActivity {
                     .notify(project)
             }
         }.queue()
-    }
-}
-
-/** Opens the Disk tab with [items] already scanned, or starts a scan when there are none yet. */
-internal fun openDiskTab(project: Project, items: List<io.github.wytlight.buildmedic.core.CleanupItem>? = null) {
-    val window = ToolWindowManager.getInstance(project).getToolWindow("BuildMedic") ?: return
-    window.activate {
-        val content = window.contentManager.findContent("Disk") ?: return@activate
-        window.contentManager.setSelectedContent(content)
-        val tab = content.component.getClientProperty(DiskTab::class.java) as? DiskTab ?: return@activate
-        if (items != null) tab.show(items) else tab.scan()
     }
 }

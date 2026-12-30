@@ -46,6 +46,7 @@ class ProcessesTab(private val project: Project) {
         }, BorderLayout.NORTH)
         component.add(JBScrollPane(list), BorderLayout.CENTER)
         component.add(stopButton, BorderLayout.SOUTH)
+        component.putClientProperty(REFRESH, Runnable { refresh() })
         stopButton.addActionListener {
             val pids = boxes.filter { it.second.isSelected }.map { it.first.pid }.toSet()
             stopButton.isEnabled = false
