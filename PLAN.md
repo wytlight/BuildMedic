@@ -215,3 +215,13 @@ Compared against a typical manual disk-space checklist for mobile developers: Bu
    - Other Xcode apps: Trash, unticked; never the one `xcode-select` points at, nor a running one.
    Checked read-only on this Mac: 18.5 GB of build data for 5 moved projects (ticked), 12.3 GB for the rest, 5.7 GB of recent device support (unticked); no unavailable simulators or other Xcode apps.
 5. **Reminder after Xcode updates.** On project open, the version of the Xcode `xcode-select` points at (version.plist: "27.3 (27C47)") is compared with the one seen last time; a change brings the cleanup reminder, "Xcode was updated, so its old build data and device files can go", under the same rules as after a Studio update (only when at least 1 GB can go safely). Xcode seen for the first time, or removed, isn't an update. Checked in the sandbox by setting the last-seen version to 27.2: the reminder offered 24.9 GB.
+
+### 0.3.0 test round, before release
+
+Run for real, each with the testbed project: Android Studio 2026.1 (built against), 2026.2.3 (newest stable), 2026.3.1 RC, and IntelliJ IDEA 2026.2.6 and 2026.3.2. In each: Tools > BuildMedic and its four items, Find Action, the status bar item and its click, the Emulators, Disk (with the Xcode section) and Gradle processes tabs. All worked.
+- IntelliJ doesn't ship the Android plugin turned on, so BuildMedic waits until it's installed; 2026.3.2 also needs Android Design Tools. The Marketplace installs both. For a local run, `compatiblePlugins(listOf("org.jetbrains.android", "com.android.tools.design"))` in a `runIde` task.
+- Status bar colours checked by raising both limits in a throwaway build: orange and red are readable in the dark and light themes.
+- On a temporary emulator from the Emulators tab: Delete… (quick-start snapshot), Move to Trash… (a saved snapshot), Wipe Data… (only config.ini and userdata.img stayed, and it then booted fresh) and Remove…. Each was undone by the Trash or a new boot.
+- Fixed during the round: each question now names the emulator once ("Wipe the data of <emulator> (843 MB)?" instead of repeating the row's title), and rows under 1 MB (an empty quick-start snapshot) are hidden.
+- `verifyPlugin` now checks IntelliJ 2026.3.2 and Android Studio 2026.2.3 as well as 2026.1: both Studios compatible; IntelliJ only reports the known `BranchChangeListener` false alarm (see 0.1.1), and the plugin loaded fine in the real 2026.3.2. 75 tests pass.
+- For real on this Mac, from the Disk tab with only the Xcode "projects that no longer exist" row ticked: freed 18.1 GB (5 DerivedData folders, each pointing at a project path that was confirmed gone). The current copy of the same app has its own DerivedData folder, keyed by its new path, and it stayed.

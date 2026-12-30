@@ -54,7 +54,8 @@ class EmulatorsTab(private val project: Project) {
                 indicator.isIndeterminate = true
                 try {
                     val env = scanEnv(project)
-                    val items = DiskCleanup.emulators(env).filter { it.sizeKb > 0 }
+                    // Under 1 MB isn't worth a row and would read "0 MB"; an emulator's own row always shows, to hold its card.
+                    val items = DiskCleanup.emulators(env).filter { it.sizeKb >= 1024 || it.paths.first().toString() == it.group }
                     val running = adb()?.let(Emulators::running).orEmpty()
                     // Running, but adb can't see it (no SDK found, or an unusual port): still say it's there.
                     val unseen = env.runningAvds - running.map { it.name }.toSet()
@@ -107,7 +108,7 @@ class EmulatorsTab(private val project: Project) {
             Ui.link("Show in Finder") { RevealFileAction.openFile(whole.paths.first().toFile()) }))
         rows.forEach { item ->
             val name = if (item === whole) "The whole emulator" else item.title.removePrefix("${whole.title}: ").replaceFirstChar(Char::uppercase)
-            panel.add(Ui.textAndLink(Ui.text("$name  —  ${gb(item.sizeKb / 1024)}"), actionLink(item, item === whole)))
+            panel.add(Ui.textAndLink(Ui.text("$name  —  ${gb(item.sizeKb / 1024)}"), actionLink(item, whole.title, item === whole)))
             panel.add(JPanel(BorderLayout()).apply {
                 isOpaque = false
                 border = JBUI.Borders.empty(0, 12, 8, 0)
@@ -117,8 +118,11 @@ class EmulatorsTab(private val project: Project) {
         return panel
     }
 
-    /** Delete / Move to Trash for gentle rows; Wipe Data and Remove are marked as dangerous. */
-    private fun actionLink(item: CleanupItem, whole: Boolean = false): JComponent {
+    /**
+     * Delete / Move to Trash for gentle rows; Wipe Data and Remove are marked as dangerous. [emulator] is the card's
+     * emulator, null for a leftover folder.
+     */
+    private fun actionLink(item: CleanupItem, emulator: String? = null, whole: Boolean = false): JComponent {
         val wipe = item.title.endsWith(": wipe data")
         val label = when {
             whole -> "Remove…"
@@ -126,16 +130,26 @@ class EmulatorsTab(private val project: Project) {
             item.disposal == Disposal.DELETE -> "Delete…"
             else -> "Move to Trash…"
         }
+        val part = emulator?.let { item.title.removePrefix("$it: ") }
+        val question = when {
+            emulator == null -> "Move ${item.title} to the Trash"
+            whole -> "Remove the emulator $emulator"
+            wipe -> "Wipe the data of $emulator"
+            item.disposal == Disposal.DELETE -> "Delete the $part of $emulator"
+            else -> "Move $part of $emulator to the Trash"
+        }
         val tip = "You lose: ${item.cost}"
-        return if (whole || wipe) Ui.dangerLink(label, tip) { confirm(item, label.removeSuffix("…")) }
-            else Ui.link(label, tip) { confirm(item, label.removeSuffix("…")) }
+        val verb = label.removeSuffix("…")
+        return if (whole || wipe) Ui.dangerLink(label, tip) { confirm(item, verb, question) }
+            else Ui.link(label, tip) { confirm(item, verb, question) }
     }
 
-    private fun confirm(item: CleanupItem, verb: String) {
+    /** [question] names what goes and from which emulator, e.g. "Wipe the data of Pixel 9"; its size is added. */
+    private fun confirm(item: CleanupItem, verb: String, question: String) {
         val where = if (item.disposal == Disposal.DELETE) "It's deleted for good, not moved to the Trash."
             else "It goes to the Trash, so you can put it back. Space is only freed once you empty the Trash."
         val ok = Messages.showOkCancelDialog(project,
-            "$verb ${item.title} (${gb(item.sizeKb / 1024)})?\n\nYou lose: ${item.cost}\n\n$where",
+            "$question (${gb(item.sizeKb / 1024)})?\n\nYou lose: ${item.cost}\n\n$where",
             "BuildMedic: $verb?", verb, "Cancel", Messages.getWarningIcon())
         if (ok != Messages.OK) return
         object : Task.Backgroundable(project, "BuildMedic: ${verb.lowercase()}", false) {
