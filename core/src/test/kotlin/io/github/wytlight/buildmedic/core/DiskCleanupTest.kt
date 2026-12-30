@@ -8,6 +8,7 @@ import java.time.Duration
 import java.time.Instant
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
+import kotlin.io.path.name
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -144,6 +145,29 @@ class DiskCleanupTest {
         assertEquals(setOf("Medium Phone", "medium_phone-backup (not in Device Manager)"), items.map { it.title }.toSet())
         assertTrue(items.all { it.disposal == Disposal.TRASH && !it.recommended })
         assertEquals(listOf(avd.resolve("medium_phone.avd"), avd.resolve("api36_phone.ini")), items.single { it.title == "Medium Phone" }.paths)
+    }
+
+    @Test fun `wipe data offers what Device Manager's Wipe Data removes, and nothing of a running emulator`() {
+        val avd = home.resolve(".android/avd")
+        file(avd.resolve("pixel.ini"), "path.rel=avd/pixel.avd")
+        val keep = listOf("config.ini", "sdcard.img", "userdata.img").map { file(avd.resolve("pixel.avd/$it")) }
+        val wiped = listOf("userdata-qemu.img.qcow2", "cache.img", "snapshots/default_boot/ram.img").map { file(avd.resolve("pixel.avd/$it")) }
+        val wipe = scan().single { it.title == "pixel: wipe data" }
+        assertEquals(setOf("userdata-qemu.img.qcow2", "cache.img", "snapshots"), wipe.paths.map { it.name }.toSet())
+        assertTrue(wipe.disposal == Disposal.TRASH && !wipe.recommended)
+        // The quick-start snapshot alone keeps sign-in and apps, so it's the one ticked; a named snapshot isn't.
+        file(avd.resolve("pixel.avd/snapshots/before-login/ram.img"))
+        val rows = scan().filter { it.title.startsWith("pixel: ") }.associateBy { it.title }
+        val quick = rows.getValue("pixel: quick-start snapshot")
+        assertEquals(listOf(avd.resolve("pixel.avd/snapshots/default_boot")), quick.paths)
+        assertTrue(quick.recommended && quick.disposal == Disposal.DELETE)
+        assertFalse(rows.getValue("pixel: 1 saved snapshot (before-login)").recommended)
+        assertEquals(listOf("pixel: quick-start snapshot", "pixel: 1 saved snapshot (before-login)", "pixel: wipe data", "pixel"),
+            scan().filter { it.group == avd.resolve("pixel.avd").toString() }.map { it.title }) // gentlest first
+        // Started after the scan: clean refuses every file of it.
+        val result = DiskCleanup.clean(listOf(wipe), env.copy(runningAvds = setOf("pixel"))) { error("must not trash") }
+        assertEquals(wipe.paths.size, result.failed.size)
+        assertTrue((keep + wiped).all { it.exists() })
     }
 
     @Test fun `clean deletes rebuildable items, trashes the rest, and reports space`() {

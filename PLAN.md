@@ -190,3 +190,18 @@ Found on a 48 GB Mac building an app with hundreds of modules: Gradle 20 GB work
 ## 0.2.1
 
 Compared against a typical manual disk-space checklist for mobile developers: BuildMedic covered every Android and general step it can, except that the "Disk full" pop-up explained the failure without a way to the fix. It now has **Open the Disk tab**, which opens the tab and starts a scan, and the fix text names what the Disk tab finds. Checked in the sandbox: a sync forced to fail with "No space left on device" was diagnosed as Disk full by 0.2.1. Not covered, by design: Xcode and simulators, building only some modules, removing macOS apps.
+
+## 0.3.0: the rest of a typical mobile-developer cleanup checklist (one release, phase by phase)
+
+1. **Emulators without losing the Google sign-in.** Per emulator in Device Manager, gentlest first, kept together:
+   - "quick-start snapshot" (`snapshots/default_boot`, saved on closing): deleted, pre-ticked. Sign-in, apps and data aren't in it; the next start is a full boot.
+   - snapshots saved by name: Trash, unticked.
+   - "wipe data": everything Android Studio's own Wipe Data removes (all but `AvdManager.isFoundationalAvdFile`: config.ini, sdcard.img, user-settings.ini, boot.prop, environments, environment.ini, userdata.img). Trash, unticked, and it says it signs the emulator out of Google.
+   - the whole emulator: Trash, unticked.
+   Ticking one row unticks overlapping ones. Cleanup refuses any file of an emulator that started after the scan (removal had the same gap).
+   Seen in the sandbox: wrapping text in a row of links (`Ui.row`) was squeezed into a narrow column (the "Used by" project folders since 0.2.0, the Gradle processes tab, the new emulator row): now `Ui.textAndLink`. And the Disk tab opened scrolled to the bottom after a scan: each read-only text area scrolled its caret into view once laid out; their caret no longer scrolls.
+   Running emulators get their own section: storage free inside, and **Clear app caches** (`adb shell pm trim-caches 1000G`, no root needed; apps, data and sign-in stay).
+   Tested on a temporary Android 14 emulator: its storage can't be grown after creation. A bigger `disk.dataPartition.size` (the emulator rewrites config.ini as `disk.dataPartition.size = <bytes>`) and even a bigger disk image (`qemu-img resize`) left /data at its first size, because Android encrypts it on disk; the data survived each try. Below the system image's own size (6 GB there) the setting is ignored. So the whole-emulator row advises plenty of Internal storage when creating one: it only takes Mac disk as it fills. Checked on this Mac: 3 quick-start snapshots of 1.9 to 2.6 GB, ticked.
+2. **Biggest folders in ~/Library**, read-only, with Show in Finder.
+3. **Xcode**, only when installed: DerivedData, iOS DeviceSupport, unavailable simulators, other Xcode apps.
+4. **Reminder after Xcode updates.**

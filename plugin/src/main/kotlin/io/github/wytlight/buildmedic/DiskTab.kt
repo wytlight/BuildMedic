@@ -22,6 +22,8 @@ import io.github.wytlight.buildmedic.Ui.setLink
 import io.github.wytlight.buildmedic.core.CleanupItem
 import io.github.wytlight.buildmedic.core.ConfigAdvisor.gb
 import io.github.wytlight.buildmedic.core.DaemonLogs
+import io.github.wytlight.buildmedic.core.Emulators
+import io.github.wytlight.buildmedic.core.RunningEmulator
 import io.github.wytlight.buildmedic.core.Daemons
 import io.github.wytlight.buildmedic.core.DiskCleanup
 import io.github.wytlight.buildmedic.core.Disposal
@@ -55,6 +57,14 @@ fun scanEnv(project: Project, home: Path = Path.of(System.getProperty("user.home
             DaemonLogs.builtProjects().filter { Files.isDirectory(it) }
     },
 )
+
+/**
+ * adb from the Android SDK. ponytail: ANDROID_HOME, ANDROID_SDK_ROOT or the default SDK folder only; ask Studio for its SDK
+ * path when someone keeps theirs elsewhere.
+ */
+private fun adb(): Path? = listOfNotNull(System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT"),
+    "${System.getProperty("user.home")}/Library/Android/sdk")
+    .map { Path.of(it, "platform-tools", "adb") }.firstOrNull { Files.isExecutable(it) }
 
 /** The "Disk" tab: what can be removed, its size and cost, and nothing goes without confirmation. */
 class DiskTab(private val project: Project) {
@@ -117,8 +127,9 @@ class DiskTab(private val project: Project) {
                         indicator.checkCanceled()
                         indicator.text = step
                         ApplicationManager.getApplication().invokeLater { status.text = step }
-                    }.sortedByDescending { it.sizeKb }
-                    ApplicationManager.getApplication().invokeLater { show(items) }
+                    }
+                    val running = adb()?.let(Emulators::running).orEmpty()
+                    ApplicationManager.getApplication().invokeLater { show(items, running) }
                 } catch (e: Exception) {
                     if (e is com.intellij.openapi.progress.ProcessCanceledException) {
                         ApplicationManager.getApplication().invokeLater { status.text = "Scan cancelled." }
@@ -131,8 +142,11 @@ class DiskTab(private val project: Project) {
         }.queue()
     }
 
-    fun show(found: List<CleanupItem>) {
-        val items = found.filter { it.sizeKb >= 1024 } // under 1 MB isn't worth a line, and would read "0 MB"
+    fun show(found: List<CleanupItem>, running: List<RunningEmulator> = emptyList()) {
+        val shown = found.filter { it.sizeKb >= 1024 } // under 1 MB isn't worth a line, and would read "0 MB"
+        // Biggest first; one emulator's rows stay together in the scan's order (a stable sort on the group's biggest).
+        val biggest = shown.filter { it.group != null }.groupBy { it.group }.mapValues { (_, g) -> g.maxOf { it.sizeKb } }
+        val items = shown.sortedByDescending { it.group?.let(biggest::getValue) ?: it.sizeKb }
         val date = DateTimeFormatter.ofPattern("d MMM yyyy").withZone(ZoneId.systemDefault())
         val made = mutableListOf<Pair<CleanupItem, JBCheckBox>>()
         // Plain wrapping text rather than a form layout: a form layout stops shrinking at some width and cuts text off.
@@ -145,7 +159,11 @@ class DiskTab(private val project: Project) {
                 val box = JBCheckBox("${item.title}  —  ${gb(item.sizeKb / 1024)}", item.recommended)
                 box.minimumSize = Dimension(0, box.preferredSize.height) // a long title shortens with "…" instead of holding the tab wide
                 box.toolTipText = box.text
-                box.addActionListener { updateTotal() }
+                box.addActionListener {
+                    // Removing an emulator and wiping its data overlap: ticking one unticks the other.
+                    if (box.isSelected) made.filter { (other, b) -> b !== box && overlaps(item, other) }.forEach { it.second.isSelected = false }
+                    updateTotal()
+                }
                 made += item to box
                 content.add(box)
                 val used = item.lastUsed?.let { " Last changed ${date.format(it)}." }.orEmpty()
@@ -157,6 +175,12 @@ class DiskTab(private val project: Project) {
                     if (item.usedBy.isNotEmpty()) add(usedBy(item.usedBy))
                 })
             }
+        }
+        if (running.isNotEmpty()) {
+            content.add(TitledSeparator("Running emulators"))
+            content.add(Ui.text("Not listed above while they run. Their own storage can't be made bigger after they're created, " +
+                "but app caches can go: apps, their data and the Google sign-in stay.", muted = true, small = true))
+            running.forEach { content.add(runningRow(it)) }
         }
         boxes = made
         list.removeAll()
@@ -179,7 +203,7 @@ class DiskTab(private val project: Project) {
             isOpaque = false; isVisible = false
             border = JBUI.Borders.emptyLeft(12)
             projects.forEach { p ->
-                add(Ui.row(Ui.text("${p.name}  ${p.toString().replaceFirst(home, "~")}", small = true),
+                add(Ui.textAndLink(Ui.text("${p.name}  ${p.toString().replaceFirst(home, "~")}", small = true),
                     Ui.link("Show in Finder") { RevealFileAction.openDirectory(p.toFile()) }))
             }
         }
@@ -190,6 +214,28 @@ class DiskTab(private val project: Project) {
         }
         return JPanel(VerticalLayout(Ui.gap(2))).apply { isOpaque = false; add(toggle); add(list) }
     }
+
+    private fun storage(e: RunningEmulator) = "${e.name}  —  ${gb(e.freeKb / 1024)} free of ${gb(e.totalKb / 1024)}"
+
+    private fun runningRow(e: RunningEmulator): JPanel {
+        val label = Ui.text(storage(e))
+        lateinit var clear: javax.swing.JLabel
+        clear = Ui.link("Clear app caches", "Android's own cache trim, as when storage runs low; nothing else is removed") {
+            val adb = adb() ?: return@link
+            clear.isEnabled = false
+            ApplicationManager.getApplication().executeOnPooledThread {
+                Emulators.clearCaches(adb, e.serial)
+                val after = Emulators.running(adb).firstOrNull { it.serial == e.serial }
+                ApplicationManager.getApplication().invokeLater {
+                    label.text = after?.let { "${storage(it)}. Freed ${gb((it.freeKb - e.freeKb).coerceAtLeast(0) / 1024)}." }
+                        ?: "${e.name}: it stopped before BuildMedic could check."
+                }
+            }
+        }
+        return Ui.textAndLink(label, clear)
+    }
+
+    private fun overlaps(a: CleanupItem, b: CleanupItem) = a.paths.any { p -> b.paths.any { q -> p.startsWith(q) || q.startsWith(p) } }
 
     private fun selected() = boxes.filter { it.second.isSelected }.map { it.first }
 

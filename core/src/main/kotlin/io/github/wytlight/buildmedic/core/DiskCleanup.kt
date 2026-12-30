@@ -34,6 +34,8 @@ data class CleanupItem(
     val stopsDaemons: Boolean = false,
     /** Projects on this Mac that use it, for a Gradle version. */
     val usedBy: List<Path> = emptyList(),
+    /** Rows about the same thing (one emulator) share it, to be shown together in the order the scan gives them. */
+    val group: String? = null,
 )
 
 /** What the scan needs to know about this Mac. [studioApp] is the running Android Studio, never offered for removal. */
@@ -269,21 +271,53 @@ object DiskCleanup {
     // ponytail: ANDROID_AVD_HOME / ANDROID_USER_HOME aren't honoured; add when someone moves their emulators.
     private fun avdRoot(home: Path) = home.resolve(".android/avd")
 
+    /** What Android Studio's Wipe Data keeps in an emulator's folder (its AvdManager.isFoundationalAvdFile); the rest goes. */
+    private val WIPE_KEEPS = setOf("config.ini", "sdcard.img", "user-settings.ini", "boot.prop", "environments", "environment.ini", "userdata.img")
+
+    /** The emulator folder an `<name>.ini` points at, if it's inside the emulators folder. */
+    private fun avdFolder(ini: Path, home: Path): Path? {
+        val text = readLoosely(ini)
+        val abs = Regex("(?m)^path=(.+)$").find(text)?.groupValues?.get(1)?.trim()?.let(Path::of)
+        val rel = Regex("(?m)^path.rel=(.+)$").find(text)?.groupValues?.get(1)?.trim()?.let { home.resolve(".android").resolve(it) }
+        return listOfNotNull(abs, rel).map { it.normalize() }.firstOrNull { it.startsWith(avdRoot(home)) && it.isDirectory() }
+    }
+
     private fun emulators(env: ScanEnv): List<CleanupItem> {
         val root = avdRoot(env.home)
         val entries = children(root)
-        val inis = entries.filter { it.name.endsWith(".ini") && Files.isRegularFile(it) }.associateWith { ini ->
-            val text = readLoosely(ini)
-            val abs = Regex("(?m)^path=(.+)$").find(text)?.groupValues?.get(1)?.trim()?.let(Path::of)
-            val rel = Regex("(?m)^path.rel=(.+)$").find(text)?.groupValues?.get(1)?.trim()?.let { env.home.resolve(".android").resolve(it) }
-            listOfNotNull(abs, rel).map { it.normalize() }.firstOrNull { it.startsWith(root) && it.isDirectory() }
-        }
-        val listed = inis.mapNotNull { (ini, dir) ->
+        val inis = entries.filter { it.name.endsWith(".ini") && Files.isRegularFile(it) }.associateWith { avdFolder(it, env.home) }
+        val listed = inis.flatMap { (ini, dir) ->
             val name = ini.name.removeSuffix(".ini")
-            if (dir == null || name in env.runningAvds) return@mapNotNull null
-            item("Emulators", displayName(dir) ?: name, listOf(dir, ini),
-                "An emulator in Device Manager. Device Manager's Wipe Data frees less but keeps the device.",
-                "This emulator with its apps, data and snapshots.", Disposal.TRASH, recommended = false)
+            if (dir == null || name in env.runningAvds) return@flatMap emptyList()
+            val title = displayName(dir) ?: name
+            val wipe = children(dir).filter { it.name !in WIPE_KEEPS && !Files.isSymbolicLink(it) }
+            // default_boot is the quick-start state the emulator saves on closing; any other folder is one saved by name.
+            val (quick, named) = children(dir.resolve("snapshots")).filter { it.isDirectory() }.partition { it.name == "default_boot" }
+            listOfNotNull(
+                quick.takeIf { it.isNotEmpty() }?.let {
+                    item("Emulators", "$title: quick-start snapshot", it,
+                        "The state the emulator saves when you close it, so the next start resumes where you left off. It keeps " +
+                            "your Google sign-in, apps and data: those aren't in the snapshot.",
+                        "One full start (slower) the next time; the emulator saves a new snapshot when you close it.",
+                        Disposal.DELETE, recommended = true)
+                },
+                named.takeIf { it.isNotEmpty() }?.let {
+                    item("Emulators", "$title: ${it.size} saved ${if (it.size == 1) "snapshot" else "snapshots"} (${it.joinToString { s -> s.name }})", it,
+                        "Snapshots saved by name, in the emulator's Extended controls. Your sign-in, apps and data aren't in them.",
+                        "The states you saved, to go back to.", Disposal.TRASH, recommended = false)
+                },
+                wipe.takeIf { it.isNotEmpty() }?.let {
+                    item("Emulators", "$title: wipe data", it,
+                        "Signs the emulator out of Google and removes its installed apps, their data and its snapshots: the " +
+                            "same as Device Manager's Wipe Data. The emulator stays in Device Manager and starts like a new phone. " +
+                            "If its own storage is full, try Clear app caches below while it runs first.",
+                        "The Google sign-in, the apps on this emulator and their data.", Disposal.TRASH, recommended = false)
+                },
+                item("Emulators", title, listOf(dir, ini),
+                    "An emulator in Device Manager: the whole device, with its apps, their data and its snapshots.",
+                    "This emulator. To use it again, create a new one in Device Manager. Internal storage can't be changed " +
+                        "after creating it, so choose plenty: it only takes Mac disk as it fills.", Disposal.TRASH, recommended = false),
+            ).map { it.copy(group = dir.toString()) } // gentlest first: snapshot, saved snapshots, wipe, the whole emulator
         }
         val known = inis.values.filterNotNull().toSet()
         val orphans = entries.filter { it.isDirectory() && it !in known && !Files.isSymbolicLink(it) }.map { dir ->
@@ -352,6 +386,12 @@ object DiskCleanup {
         val roots = googleDirs(env.home) + env.applicationsDirs +
             listOf(gradle.resolve("daemon"), gradle.resolve("caches"), gradle.resolve("wrapper/dists"), avdRoot(env.home))
         val inRoot = roots.any { p.startsWith(it) && p != it }
+        // An emulator started after the scan: nothing of it goes while it runs.
+        val avds = avdRoot(env.home)
+        if (p.startsWith(avds) && env.runningAvds.any { n ->
+                val ini = avds.resolve("$n.ini")
+                listOfNotNull(ini, avdFolder(ini, env.home)).any { p.startsWith(it) }
+            }) return false
         // Project build output: only folders named "build" inside the open project.
         val build = p.name == "build" && env.projectDir?.let { p.startsWith(it) && p != it } == true
         // Crash files may sit in the home or project folder: allow those by name only.

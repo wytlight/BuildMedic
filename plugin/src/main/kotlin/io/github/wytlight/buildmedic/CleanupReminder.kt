@@ -36,7 +36,7 @@ class CleanupReminder : ProjectActivity {
 
         object : Task.Backgroundable(project, "BuildMedic: checking disk space", true) {
             override fun run(indicator: ProgressIndicator) {
-                val items = DiskCleanup.scan(scanEnv(project)).sortedByDescending { it.sizeKb }
+                val items = DiskCleanup.scan(scanEnv(project))
                 val safeKb = items.filter { it.recommended }.sumOf { it.sizeKb }
                 if (safeKb < Reminder.MIN_SAFE_KB) return
                 val reason = if (why == Reminder.Why.STUDIO_UPDATED) "Android Studio was updated, so the old version's files can go."

@@ -111,7 +111,7 @@ class ProcessesTab(private val project: Project) {
         a?.projects?.reversed()?.forEach { p -> add(projectRow(p)) }
     }
 
-    private fun projectRow(p: Path) = Ui.row(
+    private fun projectRow(p: Path) = Ui.textAndLink(
         Ui.text("${p.name}  ${p.toString().replaceFirst(System.getProperty("user.home"), "~")}", small = true),
         Ui.link("Show in Finder") { RevealFileAction.openDirectory(p.toFile()) },
     )

@@ -12,6 +12,7 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.WrapLayout
 import java.awt.BasicStroke
+import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Cursor
 import java.awt.Dimension
@@ -50,6 +51,9 @@ object Ui {
     fun text(s: String, muted: Boolean = false, bold: Boolean = false, mono: Boolean = false, small: Boolean = false) = JBTextArea(s).apply {
         isEditable = false; isFocusable = false; isOpaque = false
         lineWrap = true; wrapStyleWord = true
+        // A text area scrolls its caret into view once it's laid out: in a long list the last one won, so the Disk tab
+        // opened scrolled to the bottom (seen for real). Read-only text needs no caret that scrolls.
+        caret = object : javax.swing.text.DefaultCaret() { override fun adjustVisibility(nloc: java.awt.Rectangle?) {} }
         border = null; margin = JBUI.emptyInsets()
         val base = if (mono) EditorColorsManager.getInstance().globalScheme.getFont(EditorFontType.PLAIN).deriveFont(JBUI.Fonts.label().size2D)
             else if (small) JBUI.Fonts.smallFont() else JBUI.Fonts.label()
@@ -74,6 +78,16 @@ object Ui {
     fun JLabel.setLink(label: String) { text = "<html><u>${escapeXmlEntities(label)}</u></html>" }
 
     fun dangerLink(label: String, tip: String, onClick: () -> Unit) = link(label, tip, { danger }, { dangerHover }, onClick)
+
+    /**
+     * Wrapping text with a link to its right. Not [row]: a wrapping row squeezes wrapping text into a narrow column
+     * (seen for real: project folders and emulator names broke after every few letters).
+     */
+    fun textAndLink(text: JComponent, link: JComponent) = JPanel(BorderLayout(gap(14), 0)).apply {
+        isOpaque = false
+        add(text, BorderLayout.CENTER)
+        add(JPanel(BorderLayout()).apply { isOpaque = false; add(link, BorderLayout.NORTH) }, BorderLayout.EAST)
+    }
 
     /** A row of links that wraps onto a new line when narrow. */
     fun row(vararg cs: JComponent) = JPanel(WrapLayout(FlowLayout.LEFT, gap(14), gap(2))).apply {
