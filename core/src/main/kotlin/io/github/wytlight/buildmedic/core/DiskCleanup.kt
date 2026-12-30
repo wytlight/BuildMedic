@@ -413,6 +413,13 @@ object DiskCleanup {
     fun unavailableSimulators(listing: String): List<String> =
         Regex("\\(([0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})\\)").findAll(listing).map { it.groupValues[1] }.toList()
 
+    /** "27.3 (27C47)": the version and build in an Xcode app's version.plist, for telling when it was updated. */
+    fun xcodeVersion(app: Path): String? {
+        val plist = readLoosely(app.resolve("Contents/version.plist"))
+        fun key(k: String) = Regex("<key>$k</key>\\s*<string>([^<]+)</string>").find(plist)?.groupValues?.get(1)
+        return key("CFBundleShortVersionString")?.let { v -> key("ProductBuildVersion")?.let { "$v ($it)" } ?: v }
+    }
+
     private fun isXcodeApp(app: Path) = readLoosely(app.resolve("Contents/Info.plist")).contains("com.apple.dt.Xcode")
 
     private fun isRunning(app: Path) = ProcessHandle.allProcesses()

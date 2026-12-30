@@ -68,7 +68,7 @@ private fun output(vararg cmd: String): String = runCatching {
 }.getOrDefault("")
 
 /** The Xcode app `xcode-select` points at; null without Xcode (Apple's command-line tools alone don't count). */
-private fun selectedXcode(): Path? = output("xcode-select", "-p").trim().let { dev ->
+internal fun selectedXcode(): Path? = output("xcode-select", "-p").trim().let { dev ->
     if (!dev.contains(".app/")) null else Path.of(dev.substringBefore(".app/") + ".app").takeIf { Files.isDirectory(it) }
 }
 
@@ -148,7 +148,7 @@ class DiskTab(private val project: Project) {
         }
         cleanButton.addActionListener { confirmAndClean() }
         val props = PropertiesComponent.getInstance()
-        val remind = JBCheckBox("Remind me every 4 weeks and after Android Studio updates", props.getBoolean(REMINDER_ON_KEY, true))
+        val remind = JBCheckBox("Remind me every 4 weeks and after Android Studio or Xcode updates", props.getBoolean(REMINDER_ON_KEY, true))
         remind.minimumSize = Dimension(0, remind.preferredSize.height) // shortens with "…" rather than holding the tab wide
         remind.toolTipText = remind.text
         remind.addActionListener { props.setValue(REMINDER_ON_KEY, remind.isSelected, true) }
