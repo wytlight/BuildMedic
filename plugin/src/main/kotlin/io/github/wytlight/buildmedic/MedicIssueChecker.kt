@@ -95,6 +95,9 @@ internal fun notifyFailure(diagnoses: List<Diagnosis>, projectDir: Path, retry: 
                 openGradleProperties(project, GradleProperties.userFile(), key)
             })
         }
+        if (SystemInfo.isMac && first.cause == Cause.DISK_FULL) { // the Disk tab measures with du and macOS folders
+            notification.addAction(NotificationAction.createSimpleExpiring("Open the Disk tab") { openDiskTab(project) })
+        }
         // Every cause but a full disk or a missing device is fixed, or finished off, by fresh daemons.
         if (SystemInfo.isMac && diagnoses.any { it.cause != Cause.DISK_FULL && it.cause != Cause.NO_DEVICE }) { // stopping daemons uses ps (macOS only for now)
             notification.addAction(NotificationAction.createSimpleExpiring("Stop daemons") { stopDaemons(project, retry) }) // the result pop-up takes over

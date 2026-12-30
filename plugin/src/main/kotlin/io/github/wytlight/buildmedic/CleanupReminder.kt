@@ -54,11 +54,13 @@ class CleanupReminder : ProjectActivity {
     }
 }
 
-private fun openDiskTab(project: Project, items: List<io.github.wytlight.buildmedic.core.CleanupItem>) {
+/** Opens the Disk tab with [items] already scanned, or starts a scan when there are none yet. */
+internal fun openDiskTab(project: Project, items: List<io.github.wytlight.buildmedic.core.CleanupItem>? = null) {
     val window = ToolWindowManager.getInstance(project).getToolWindow("BuildMedic") ?: return
     window.activate {
         val content = window.contentManager.findContent("Disk") ?: return@activate
         window.contentManager.setSelectedContent(content)
-        (content.component.getClientProperty(DiskTab::class.java) as? DiskTab)?.show(items)
+        val tab = content.component.getClientProperty(DiskTab::class.java) as? DiskTab ?: return@activate
+        if (items != null) tab.show(items) else tab.scan()
     }
 }

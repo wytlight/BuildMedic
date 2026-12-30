@@ -129,7 +129,8 @@ object Explainer {
         Cause.DISK_FULL,
         "Disk full",
         "The build couldn't write its files because there is no free space left.",
-        "Free some space, for example old build folders or old Android Studio versions, then build again.",
+        "Free some space, then build again. BuildMedic's Disk tab shows what can go safely, such as old Android Studio " +
+            "versions, Gradle versions no project uses and old emulators.",
     )
 
     private fun lock() = Diagnosis(
