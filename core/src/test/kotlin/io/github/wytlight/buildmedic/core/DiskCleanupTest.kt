@@ -196,4 +196,15 @@ class DiskCleanupTest {
         assertTrue(DiskCleanup.compareVersions("2025.3", "2026.1.4") < 0)
         assertEquals(0, DiskCleanup.compareVersions("2026.1", "2026.1.0"))
     }
+
+    @Test fun `biggest Library folders come biggest first, without small ones or Contacts' folder`() {
+        val lib = home.resolve("Library")
+        file(lib.resolve("Developer/Xcode/big"), "x".repeat(300_000))
+        file(lib.resolve("Caches/Gradle-ish/mid"), "x".repeat(150_000))
+        file(lib.resolve("Caches/tiny/f"), "x")
+        file(lib.resolve("Application Support/AddressBook/contacts"), "x".repeat(400_000))
+        file(lib.resolve("Containers/other.app/data"), "x".repeat(500_000)) // not a measured root
+        val found = DiskCleanup.biggestLibraryFolders(home, minKb = 100)
+        assertEquals(listOf(lib.resolve("Developer/Xcode"), lib.resolve("Caches/Gradle-ish")), found.map { it.first })
+    }
 }

@@ -166,7 +166,10 @@ class DiskTab(private val project: Project) {
                         ApplicationManager.getApplication().invokeLater { status.text = step }
                     }
                     val running = adb()?.let(Emulators::running).orEmpty()
-                    ApplicationManager.getApplication().invokeLater { show(items, running) }
+                    indicator.text = "Measuring the biggest folders in Library…"
+                    ApplicationManager.getApplication().invokeLater { status.text = indicator.text }
+                    val big = DiskCleanup.biggestLibraryFolders(Path.of(System.getProperty("user.home")))
+                    ApplicationManager.getApplication().invokeLater { show(items, running, big) }
                 } catch (e: Exception) {
                     if (e is com.intellij.openapi.progress.ProcessCanceledException) {
                         ApplicationManager.getApplication().invokeLater { status.text = "Scan cancelled." }
@@ -179,7 +182,7 @@ class DiskTab(private val project: Project) {
         }.queue()
     }
 
-    fun show(found: List<CleanupItem>, running: List<RunningEmulator> = emptyList()) {
+    fun show(found: List<CleanupItem>, running: List<RunningEmulator> = emptyList(), big: List<Pair<Path, Long>> = emptyList()) {
         val shown = found.filter { it.sizeKb >= 1024 } // under 1 MB isn't worth a line, and would read "0 MB"
         // Biggest first; one emulator's rows stay together in the scan's order (a stable sort on the group's biggest).
         val biggest = shown.filter { it.group != null }.groupBy { it.group }.mapValues { (_, g) -> g.maxOf { it.sizeKb } }
@@ -218,6 +221,17 @@ class DiskTab(private val project: Project) {
             content.add(Ui.text("Not listed above while they run. Their own storage can't be made bigger after they're created, " +
                 "but app caches can go: apps, their data and the Google sign-in stay.", muted = true, small = true))
             running.forEach { content.add(runningRow(it)) }
+        }
+        if (big.isNotEmpty()) {
+            val home = System.getProperty("user.home")
+            content.add(TitledSeparator("Biggest folders in Library  (look only)"))
+            content.add(Ui.text("Where other apps and tools keep things. BuildMedic doesn't remove these; some are already " +
+                "listed above. Look in Finder and decide. Other apps' private data, Mail and Messages aren't measured.",
+                muted = true, small = true))
+            big.forEach { (p, kb) ->
+                content.add(Ui.textAndLink(Ui.text("${p.toString().replaceFirst(home, "~")}  —  ${gb(kb / 1024)}"),
+                    Ui.link("Show in Finder") { RevealFileAction.openFile(p.toFile()) }))
+            }
         }
         boxes = made
         list.removeAll()

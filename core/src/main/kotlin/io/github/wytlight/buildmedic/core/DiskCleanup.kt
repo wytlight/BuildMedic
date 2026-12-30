@@ -72,6 +72,26 @@ object DiskCleanup {
         }.filter { it.sizeKb > 0 }
     }
 
+    /**
+     * The biggest folders in ~/Library where developer tools keep things, biggest first, for a look only: nothing here
+     * is offered for removal. Other apps' containers, Mail, Messages and the like are left out, and so is Contacts'
+     * folder, so measuring never brings up a macOS permission prompt.
+     */
+    fun biggestLibraryFolders(home: Path, top: Int = 10, minKb: Long = 1L shl 20): List<Pair<Path, Long>> {
+        val roots = listOf("Developer", "Caches", "Application Support", "Android", "Logs")
+            .map { home.resolve("Library").resolve(it) }.filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
+        if (roots.isEmpty()) return emptyList()
+        // -d 1: each root's own folders; -I: never step into Contacts' data.
+        val cmd = listOf("du", "-k", "-d", "1", "-I", "AddressBook", "-I", "CallHistoryDB") + roots.map { it.toString() }
+        val p = ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        val out = p.inputStream.bufferedReader().readText()
+        p.waitFor(5, TimeUnit.MINUTES)
+        return out.lines().mapNotNull { line ->
+            val kb = line.substringBefore('\t').trim().toLongOrNull() ?: return@mapNotNull null
+            Path.of(line.substringAfter('\t')) to kb
+        }.filter { (path, kb) -> path !in roots && kb >= minKb }.sortedByDescending { it.second }.take(top)
+    }
+
     /** Text of a small metadata file. Latin-1 never fails, so binary plists and odd bytes can't stop a scan. */
     private fun readLoosely(file: Path): String =
         runCatching { String(Files.readAllBytes(file), Charsets.ISO_8859_1) }.getOrDefault("")
